@@ -21,7 +21,6 @@ type OrchestratorInput = Omit<OrchestratorContext, "piSessionId" | "cwd">;
 
 const HOME = os.homedir();
 const GREP_DEFAULT_LIMIT = 300;
-const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 
 process.env.PI_CACHE_RETENTION = "long";
 
@@ -29,7 +28,6 @@ type StreamsRole = "default" | "orchestrator";
 
 type CreateFlitterbotAgentOptions = {
   customTools: FlitterbotTool[];
-  log: (message: string) => void;
   role: StreamsRole;
   orchestratorContext?: OrchestratorInput;
   resumeSessionFile?: string;
@@ -116,7 +114,7 @@ export async function createFlitterbotAgent(options: CreateFlitterbotAgentOption
     const modelRuntime = await createPiModelRuntime(config.controlSurfaceAgentDir);
     const settingsManager = SettingsManager.inMemory({
       compaction: { keepRecentTokens: 30_000 },
-      defaultTools: BUILTIN_TOOLS,
+      defaultTools: ["read", "bash", "edit", "write", "grep", "find", "ls"],
     });
     settingsManager.setTransport(config.piTransport);
 
@@ -196,11 +194,7 @@ export async function createFlitterbotAgent(options: CreateFlitterbotAgentOption
       resourceLoaderOptions: {
         additionalSkillPaths,
         extensionFactories: [
-          createFlitterbotExtension(
-            BUILTIN_TOOLS,
-            [...customTools, grepWithHigherDefault as FlitterbotTool],
-            options.log,
-          ),
+          createFlitterbotExtension([...customTools, grepWithHigherDefault as FlitterbotTool]),
         ],
         appendSystemPromptOverride: (base) => [rolePrompt, ...(memory ? [memory] : []), ...base],
       },
@@ -224,14 +218,7 @@ export async function createFlitterbotAgent(options: CreateFlitterbotAgentOption
   });
 
   const bindExtensions = async (session: typeof runtime.session) => {
-    await session.bindExtensions({
-      mode: "print",
-      onError: ({ event, extensionPath, error }) => {
-        options.log(
-          `pi-session ${session.sessionId}: extension ${extensionPath} (${event}): ${error}`,
-        );
-      },
-    });
+    await session.bindExtensions({ mode: "print" });
   };
   runtime.setRebindSession(bindExtensions);
   await bindExtensions(runtime.session);

@@ -646,7 +646,6 @@ export class PiSessionManager {
   ): Promise<ManagedPiSession> {
     const created = await createFlitterbotAgent({
       customTools,
-      log: this.log,
       role: "default",
     });
 
@@ -748,7 +747,6 @@ export class PiSessionManager {
 
     const created = await createFlitterbotAgent({
       customTools: customTools ?? [],
-      log: this.log,
       role: agentRole,
       orchestratorContext:
         agentRole === "orchestrator" ? { streamName, streamId, repoPath } : undefined,
@@ -896,7 +894,6 @@ export class PiSessionManager {
       const agentRole = stream?.type === "defaultStream" ? "default" : "orchestrator";
       const created = await createFlitterbotAgent({
         customTools: customTools ?? [],
-        log: this.log,
         role: agentRole,
         orchestratorContext:
           agentRole === "orchestrator"
