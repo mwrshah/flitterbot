@@ -175,7 +175,7 @@ export async function executeCloseSwimlane(
   streamId: string,
   mode: "merge" | "noop",
   commitMessage: string,
-  baseBranchOverride?: string | null,
+  baseBranchOverride?: string,
 ): Promise<CloseSwimlaneResult> {
   const stream = getStreamById(blackboard, streamId);
   if (!stream) {
