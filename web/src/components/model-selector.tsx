@@ -9,6 +9,7 @@ import {
   Fragment,
   type KeyboardEvent,
   memo,
+  type RefObject,
   useCallback,
   useEffect,
   useMemo,
@@ -56,6 +57,7 @@ const THINKING_LEVEL_LABELS: Record<ModelThinkingLevel, string> = {
 };
 
 export type ModelSelectorProps = {
+  composerRef: RefObject<HTMLTextAreaElement | null>;
   compact?: boolean;
   disabled?: boolean;
   subdued?: boolean;
@@ -65,6 +67,7 @@ export type ModelSelectorProps = {
 };
 
 export const ModelSelector = memo(function ModelSelector({
+  composerRef,
   compact,
   disabled,
   subdued,
@@ -188,7 +191,8 @@ export const ModelSelector = memo(function ModelSelector({
     [currentModel],
   );
 
-  const [open, setOpen] = useState(false);
+  const [pickerState, setPickerState] = useState<"open" | "closed" | "selected">("closed");
+  const open = pickerState === "open";
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const modelBusy = pinMutation.isPending || modelMutation.isPending;
   const thinkingDisabled = !piSessionId;
@@ -225,16 +229,16 @@ export const ModelSelector = memo(function ModelSelector({
     event.stopPropagation();
     thinkingMutation.mutate(nextLevel);
   };
-  const handleOpenChange = useCallback((nextOpen: boolean) => {
-    setOpen(nextOpen);
-    if (!nextOpen) setSearch("");
+  const updatePicker = useCallback((state: typeof pickerState) => {
+    setPickerState(state);
+    if (state !== "open") setSearch("");
   }, []);
   const handleModelSelect = useCallback(
     (id: string) => {
       modelMutation.mutate(id);
-      handleOpenChange(false);
+      updatePicker("selected");
     },
-    [handleOpenChange, modelMutation.mutate],
+    [updatePicker, modelMutation.mutate],
   );
   const handleTogglePin = useCallback(
     (model: ModelListItem, isPinned: boolean) => {
@@ -255,6 +259,7 @@ export const ModelSelector = memo(function ModelSelector({
     ? `Search (${modelSearchShortcutHint.replaceAll("+", " + ")})`
     : "Search";
   useWhyDidYouRender?.("ModelSelector", {
+    composerRef,
     compact,
     disabled,
     subdued,
@@ -278,7 +283,7 @@ export const ModelSelector = memo(function ModelSelector({
   useShortcuts("model-selector", {
     "model.search": {
       enabled: open || canOpenModelSearch,
-      run: () => handleOpenChange(!open),
+      run: () => updatePicker(open ? "closed" : "open"),
     },
   });
 
@@ -287,12 +292,12 @@ export const ModelSelector = memo(function ModelSelector({
     const closeOnSidebarFocus = (event: globalThis.FocusEvent) => {
       const target = event.target;
       if (target instanceof HTMLElement && target.closest("[data-sidebar-interaction]")) {
-        handleOpenChange(false);
+        updatePicker("closed");
       }
     };
     document.addEventListener("focusin", closeOnSidebarFocus);
     return () => document.removeEventListener("focusin", closeOnSidebarFocus);
-  }, [handleOpenChange, open]);
+  }, [updatePicker, open]);
 
   if (catalogPinned.length === 0 && catalogAll.length === 0) {
     return null;
@@ -301,7 +306,10 @@ export const ModelSelector = memo(function ModelSelector({
   const triggerLabel = currentModel?.label ?? "Select model";
 
   return (
-    <Popover.Root open={open} onOpenChange={handleOpenChange}>
+    <Popover.Root
+      open={open}
+      onOpenChange={(nextOpen) => updatePicker(nextOpen ? "open" : "closed")}
+    >
       <Tooltip
         content={
           currentModel
@@ -351,6 +359,7 @@ export const ModelSelector = memo(function ModelSelector({
         >
           <Popover.Popup
             initialFocus={searchInputRef}
+            finalFocus={pickerState === "selected" ? composerRef : true}
             aria-label="Select model"
             className="h-[min(32rem,70vh,var(--available-height))] outline-none"
           >

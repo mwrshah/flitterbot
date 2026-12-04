@@ -1010,6 +1010,7 @@ export const MessageInput = memo(function MessageInput({
           <div ref={toolbarRef} className="absolute right-2 bottom-2 flex items-center gap-1.5">
             {!recoveryKind && showModelSelector && modelSelectorPiSessionId && (
               <ModelSelector
+                composerRef={textareaRef}
                 disabled={disabled || isSending}
                 subdued={!shouldShowHoverButtons}
                 piSessionId={modelSelectorPiSessionId}
