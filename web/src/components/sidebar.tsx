@@ -475,7 +475,6 @@ const SwimlaneRows = memo(function SwimlaneRows({
     <div
       key={row.swimlaneId}
       data-swimlane-id={row.swimlaneId}
-      draggable={!row.primary && !actionsDisabled}
       className="data-dragging:opacity-0 data-drop-blocked:opacity-35"
     >
       <SwimlaneRow
