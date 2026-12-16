@@ -39,7 +39,7 @@ function startDrag(
   source.dataset.dragging = "true";
   list.setPointerCapture(start.pointerId);
   const gap = swimlaneGap(ids, source.dataset.swimlaneId!);
-  let marker: HTMLElement | null = null;
+  const initialOrder = source.style.order;
   let frame = 0;
   const bounds = list.getBoundingClientRect();
 
@@ -63,9 +63,8 @@ function startDrag(
       const target = slots[gap.position];
       if (slot && target)
         slot.replaceChildren(...Array.from(target.children, (child) => child.cloneNode(true)));
-      if (marker) delete marker.dataset.gap;
-      marker = row;
-      row.dataset.gap = gap.position < previous ? "before" : "after";
+      const side = gap.position < previous ? -1 : 1;
+      source.style.order = String(Number(row.style.order) + side);
     }
     return gap.move;
   }
@@ -74,7 +73,7 @@ function startDrag(
     update,
     finish() {
       cancelAnimationFrame(frame);
-      if (marker) delete marker.dataset.gap;
+      source.style.order = initialOrder;
       preview.remove();
       for (const row of blocked) delete row.dataset.dropBlocked;
       delete source.dataset.dragging;

@@ -438,7 +438,11 @@ function CollapsibleSwimlaneSection({
         <span className="decoration-dotted underline-offset-2 group-hover:underline">{title}</span>
         {collapsed && <span className="ml-auto mr-1.5">+{rows.length}</span>}
       </button>
-      {!collapsed && <div className="swimlane-list">{rows.map(renderRow)}</div>}
+      {!collapsed && (
+        <div className="swimlane-list" data-closed="">
+          {rows.map(renderRow)}
+        </div>
+      )}
     </div>
   );
 }
@@ -472,23 +476,18 @@ const SwimlaneRows = memo(function SwimlaneRows({
 }) {
   useWhyDidYouRender?.("SwimlaneRows", {});
   const renderRow = (row: SidebarSwimlaneRow) => (
-    <div
+    <SwimlaneRow
       key={row.swimlaneId}
-      data-swimlane-id={row.swimlaneId}
-      className="data-dragging:opacity-0 data-drop-blocked:opacity-35"
-    >
-      <SwimlaneRow
-        row={row}
-        active={currentSwimlaneId === row.swimlaneId}
-        shortcut={swimlaneShortcuts.get(row.swimlaneId)}
-        actionsDisabled={actionsDisabled}
-        onLinkClick={onLinkClick}
-        pinSwimlane={pinSwimlane}
-        renameSwimlane={renameSwimlane}
-        reopenSwimlane={reopenSwimlane}
-        closeSwimlane={closeSwimlane}
-      />
-    </div>
+      row={row}
+      active={currentSwimlaneId === row.swimlaneId}
+      shortcut={swimlaneShortcuts.get(row.swimlaneId)}
+      actionsDisabled={actionsDisabled}
+      onLinkClick={onLinkClick}
+      pinSwimlane={pinSwimlane}
+      renameSwimlane={renameSwimlane}
+      reopenSwimlane={reopenSwimlane}
+      closeSwimlane={closeSwimlane}
+    />
   );
 
   return (
@@ -500,10 +499,17 @@ const SwimlaneRows = memo(function SwimlaneRows({
               {openRows[index - 1]?.swimlane.pinned && !row.swimlane.pinned && (
                 <div
                   aria-hidden="true"
-                  className="relative h-0 after:absolute after:inset-x-0 after:z-10 after:h-px after:bg-border after:pointer-events-none"
+                  style={{ order: index * 2 - 1 }}
+                  className="relative h-0 after:absolute after:inset-x-2 after:z-10 after:h-px after:bg-border after:pointer-events-none"
                 />
               )}
-              {renderRow(row)}
+              <div
+                data-swimlane-id={row.swimlaneId}
+                style={{ order: index * 2 }}
+                className="data-dragging:opacity-0 data-drop-blocked:opacity-35"
+              >
+                {renderRow(row)}
+              </div>
             </Fragment>
           ))}
         </div>
@@ -738,11 +744,12 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
   const defaultSwimlaneId = status?.defaultSwimlaneId;
   const allSwimlanes = status?.swimlanes;
   const primary = allSwimlanes?.find((lane) => lane.id === defaultSwimlaneId);
-  const { lanes, allRows, swimlaneShortcuts } = useMemo(() => {
+  const { openLanes, allRows, swimlaneShortcuts } = useMemo(() => {
     const lanes = (allSwimlanes ?? []).filter((lane) => lane !== primary);
+    const openLanes = lanes.filter((lane) => lane.status !== "closed");
     const allRows: SidebarSwimlaneRow[] = [
       ...(primary ? [primary] : []),
-      ...lanes.filter((lane) => lane.status !== "closed"),
+      ...openLanes,
       ...lanes.filter((lane) => lane.status === "closed" && !lane.pinned),
       ...lanes.filter((lane) => lane.status === "closed" && lane.pinned),
     ].map((swimlane) => ({
@@ -758,7 +765,7 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
         slot,
       ]),
     );
-    return { lanes, allRows, swimlaneShortcuts };
+    return { openLanes, allRows, swimlaneShortcuts };
   }, [allSwimlanes, defaultSwimlaneId, primary]);
 
   const deferredQuery = useDeferredValue(query);
@@ -869,7 +876,7 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
   const actionsDisabled =
     pinSwimlaneMutation.isPending || reopenSwimlaneMutation.isPending || moveSwimlane.isPending;
   const drag = useSwimlaneDrag(
-    lanes,
+    openLanes,
     actionsDisabled || !!normalizedQuery || !!normalizedDeferredQuery,
     moveSwimlane.mutate,
   );
@@ -880,7 +887,7 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
     <div
       ref={swimlaneListRef}
       {...drag}
-      className="min-h-0 w-[calc(100%+1px)] flex-1 overflow-x-hidden overflow-y-auto border-t-2 border-border-muted pb-3 pl-3 pr-0 pt-2 [scrollbar-gutter:stable]"
+      className="swimlane-sidebar min-h-0 w-[calc(100%+1px)] flex-1 overflow-x-hidden overflow-y-auto border-t-2 border-border-muted pb-3 pl-3 pr-0 pt-2 [scrollbar-gutter:stable]"
     >
       <div className="flex items-center justify-between mb-0.5">
         <div className="-ml-1 flex h-6 min-w-0 flex-1 items-center">

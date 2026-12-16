@@ -521,13 +521,8 @@
   flex-direction: column;
 }
 
-.swimlane-list:has(> [data-gap]) > [data-dragging] {
-  order: 1;
-}
-
-.swimlane-list > [data-gap="before"],
-.swimlane-list > [data-gap] ~ :not([data-dragging]) {
-  order: 2;
+.swimlane-sidebar:has([data-dragging]) .swimlane-list[data-closed] {
+  opacity: 0.35;
 }
 
 .swimlane-drag-preview {

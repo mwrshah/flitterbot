@@ -19,7 +19,7 @@ create, fork or replace default
   → enqueue initial input if supplied
 
 close, pin, reopen → reconcile file placement → preserve ID
-move(id, beforeId | null) → validate current owner, pin and lifecycle
+move(id, beforeId | null) → require open lanes with the same owner and pin state
   → compute fractional key between neighbors → commit → notify clients
 
 v26 offline cutover
@@ -37,11 +37,11 @@ An empty lane needs no model turn. Pi defers its initial exclusive file creation
 ```text
 SidebarSwimlanes [status query, move mutation]
 ├── Primary default [fixed]
-└── Rows by lifecycle, pin state and owner
-    └── Lane [link, Move up, Move down]
+├── Open lanes [drag within owner and pin group]
+└── Recently closed and Pinned closed [newest closed first]
 ```
 
-The server seeds visible rows newest first with ID as the final tie-breaker. New arrivals enter at the top. Fractional keys use SQLite binary collation. A normal move updates one row; a missing rank or a key longer than 64 characters triggers group compaction. Search displays a projection, not a new order.
+Only open lanes have manual order. Closing a lane clears its position and preserves its pin. Both closed sections sort by closing time with ID as the final tie-breaker. New and reopened lanes enter at the top of their open group. Fractional keys use SQLite binary collation. A normal move updates one row; a missing rank or a key longer than 64 characters triggers group compaction. Search displays a projection, not a new order.
 
 ## Deployment
 

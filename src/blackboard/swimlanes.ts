@@ -59,30 +59,21 @@ function requireSwimlane(db: BlackboardDatabase, id: string): SwimlaneRow {
   return swimlane;
 }
 
-const NEWEST_FIRST = "CASE WHEN status = 'closed' THEN closed_at ELSE created_at END DESC, id";
-const GROUP_ORDER = `sort_order IS NULL, sort_order COLLATE BINARY, ${NEWEST_FIRST}`;
+const GROUP_ORDER = "sort_order IS NULL, sort_order COLLATE BINARY, created_at DESC, id";
 const LIST_ORDER = `(type = 'default' AND sort_order IS NULL) DESC, pinned DESC, user_id, ${GROUP_ORDER}`;
-const VISIBLE = `(status != 'closed' OR (type != 'default' AND
-  (pinned = 1 OR datetime(closed_at) >= datetime('now', '-${RECENTLY_CLOSED_HOURS} hours'))))`;
-const SAME_GROUP = `user_id IS ? AND pinned = ? AND (status = 'closed') = ? AND ${VISIBLE}`;
+const SAME_GROUP = "user_id IS ? AND pinned = ? AND status != 'closed'";
 
 const GROUP_ROWS = `SELECT * FROM swimlanes WHERE ${SAME_GROUP}
   AND (type != 'default' OR sort_order IS NOT NULL) ORDER BY ${GROUP_ORDER}`;
 const OPEN_DEFAULT =
   "type = 'default' AND status != 'closed' AND coalesce(user_id, '') = coalesce(?, '')";
 
-function topRank(
-  db: BlackboardDatabase,
-  userId: string | null,
-  pinned: boolean,
-  status: SwimlaneStatus,
-): string {
+function topRank(db: BlackboardDatabase, userId: string | null, pinned: boolean): string {
   const first = db.get<{ sort_order: string }>(
     `SELECT sort_order FROM swimlanes WHERE ${SAME_GROUP} AND sort_order IS NOT NULL
      ORDER BY sort_order COLLATE BINARY LIMIT 1`,
     userId,
     Number(pinned),
-    Number(status === "closed"),
   );
   return generateKeyBetween(null, first?.sort_order);
 }
@@ -93,21 +84,16 @@ export function seedSwimlaneOrder(
 ): void {
   const rows = db
     .prepare(
-      `SELECT id, user_id, pinned, status = 'closed' AS closed FROM swimlanes
-     WHERE ${VISIBLE} AND (type != 'default' OR (? IS NOT NULL AND id != ?))
-     ORDER BY user_id, pinned, closed, ${NEWEST_FIRST}`,
+      `SELECT id, user_id, pinned FROM swimlanes
+     WHERE status != 'closed' AND (type != 'default' OR (? IS NOT NULL AND id != ?))
+     ORDER BY user_id, pinned, created_at DESC, id`,
     )
     .all(primaryDefaultId ?? null, primaryDefaultId ?? null);
   const update = db.prepare("UPDATE swimlanes SET sort_order = ? WHERE id = ?");
   let rank: string | null = null;
   for (const [index, row] of rows.entries()) {
     const previous = rows[index - 1];
-    if (
-      !previous ||
-      previous.user_id !== row.user_id ||
-      previous.pinned !== row.pinned ||
-      previous.closed !== row.closed
-    ) {
+    if (!previous || previous.user_id !== row.user_id || previous.pinned !== row.pinned) {
       rank = null;
     }
     rank = generateKeyBetween(rank, null);
@@ -131,7 +117,7 @@ export function getSwimlaneByName(db: BlackboardDatabase, name: string): Swimlan
 export function listSwimlanes(db: BlackboardDatabase): SwimlaneRow[] {
   return db.all<SwimlaneRow>(
     `SELECT * FROM swimlanes
-     ORDER BY status = 'closed', ${LIST_ORDER}`,
+     ORDER BY status = 'closed', closed_at DESC, ${LIST_ORDER}`,
   );
 }
 
@@ -175,7 +161,7 @@ export function listRecentlyClosedSwimlanes(
     `SELECT * FROM swimlanes
      WHERE status = 'closed' AND type != 'default'
        AND (pinned = 1 OR datetime(closed_at) >= datetime('now', '-' || ? || ' hours'))
-     ORDER BY ${LIST_ORDER}`,
+     ORDER BY closed_at DESC, id`,
     hours,
   );
 }
@@ -259,9 +245,9 @@ function insertRow(db: BlackboardDatabase, input: InsertSwimlaneInput): Swimlane
     status,
     input.userId ?? null,
     input.pinned ? 1 : 0,
-    input.fixedOrder || (input.type === "default" && status === "closed")
+    input.fixedOrder || status === "closed"
       ? null
-      : topRank(db, input.userId ?? null, Boolean(input.pinned), status),
+      : topRank(db, input.userId ?? null, Boolean(input.pinned)),
     input.createdAt,
     input.closedAt ?? null,
     input.closeReason ?? null,
@@ -453,20 +439,11 @@ export function closeSwimlaneRows(
   reason = "swimlane_closed",
 ): SwimlaneRow {
   return transact(db, () => {
-    const previous = requireSwimlane(db, id);
     db.prepare(
-      `UPDATE swimlanes SET status = 'closed', closed_at = ?, close_reason = ?, sort_order = ?,
+      `UPDATE swimlanes SET status = 'closed', closed_at = ?, close_reason = ?, sort_order = NULL,
        runtime_instance_id = NULL, pid = NULL, last_event_at = MAX(last_event_at, ?)
        WHERE id = ?`,
-    ).run(
-      closedAt,
-      reason,
-      previous.type === "default"
-        ? null
-        : topRank(db, previous.user_id, Boolean(previous.pinned), "closed"),
-      closedAt,
-      id,
-    );
+    ).run(closedAt, reason, closedAt, id);
     return requireSwimlane(db, id);
   });
 }
@@ -483,7 +460,7 @@ export function reopenSwimlaneRows(
        last_event_at = MAX(last_event_at, ?) WHERE id = ?`,
     ).run(
       previous.status === "closed"
-        ? topRank(db, previous.user_id, Boolean(previous.pinned), "waiting_for_user")
+        ? topRank(db, previous.user_id, Boolean(previous.pinned))
         : previous.sort_order,
       reopenedAt,
       id,
@@ -503,12 +480,7 @@ export function setSwimlanePinned(
     if (previous.type === "default" && previous.sort_order === null) {
       throw new SwimlaneOrderConflict("A fixed default cannot be pinned");
     }
-    const expired =
-      previous.status === "closed" &&
-      !pinned &&
-      (!previous.closed_at ||
-        Date.parse(previous.closed_at) < Date.now() - RECENTLY_CLOSED_HOURS * 3600000);
-    const rank = expired ? null : topRank(db, previous.user_id, pinned, previous.status);
+    const rank = previous.status === "closed" ? null : topRank(db, previous.user_id, pinned);
     db.prepare("UPDATE swimlanes SET pinned = ?, sort_order = ? WHERE id = ?").run(
       Number(pinned),
       rank,
@@ -525,12 +497,9 @@ export function moveSwimlane(
 ): SwimlaneRow[] {
   return transact(db, () => {
     const source = requireSwimlane(db, id);
-    const rows = db.all<SwimlaneRow>(
-      GROUP_ROWS,
-      source.user_id,
-      Number(source.pinned),
-      Number(source.status === "closed"),
-    );
+    if (source.status === "closed")
+      throw new SwimlaneOrderConflict("Closed swimlanes cannot be moved");
+    const rows = db.all<SwimlaneRow>(GROUP_ROWS, source.user_id, Number(source.pinned));
     const from = rows.findIndex((row) => row.id === id);
     if (from < 0) throw new SwimlaneOrderConflict(`Swimlane ${id} is not sortable`);
     rows.splice(from, 1);
