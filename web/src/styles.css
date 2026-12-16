@@ -515,3 +515,17 @@
     display: none !important;
   }
 }
+
+.swimlane-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.swimlane-list:has(> [data-gap]) > [data-dragging] {
+  order: 1;
+}
+
+.swimlane-list > [data-gap="before"],
+.swimlane-list > [data-gap] ~ :not([data-dragging]) {
+  order: 2;
+}

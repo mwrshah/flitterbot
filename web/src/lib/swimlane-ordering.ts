@@ -1,33 +1,41 @@
 import type { SwimlaneSummary } from "./types";
 
-type OrderableSwimlane = Pick<SwimlaneSummary, "id" | "userId" | "status" | "pinned">;
+export type SwimlaneMove = { swimlaneId: string; beforeId: string | null; offset: number };
 
-export function swimlaneOrderGroup({ userId, status, pinned }: OrderableSwimlane): string {
-  return JSON.stringify({ userId, closed: status === "closed", pinned });
+type Lane = Pick<SwimlaneSummary, "id" | "userId" | "status" | "pinned">;
+
+export function swimlaneSiblings(lanes: readonly Lane[], id: string) {
+  const source = lanes.find((lane) => lane.id === id);
+  if (!source) return [];
+  return lanes
+    .filter(
+      (lane) =>
+        lane.userId === source.userId &&
+        lane.pinned === source.pinned &&
+        (lane.status === "closed") === (source.status === "closed"),
+    )
+    .map((lane) => lane.id);
 }
 
-export function groupSwimlanes<T extends OrderableSwimlane>(swimlanes: readonly T[]) {
-  const groups: Record<string, T[]> = {};
-  for (const swimlane of swimlanes) {
-    const key = swimlaneOrderGroup(swimlane);
-    groups[key] ??= [];
-    groups[key].push(swimlane);
-  }
-  return groups;
-}
-
-export function projectRelativeMove(
-  ids: readonly string[],
-  activeId: string,
-  neighborId: string,
-): { beforeId: string | null; position: number } | null {
-  const from = ids.indexOf(activeId);
-  const to = ids.indexOf(neighborId);
-  if (from < 0 || to < 0 || from === to) return null;
-
-  const movingDown = from < to;
+export function swimlaneGap(ids: readonly string[], source: string) {
+  const origin = ids.indexOf(source);
+  const remaining = ids.filter((id) => id !== source);
+  const positions = new Map(remaining.map((id, index) => [id, index]));
+  let slot = origin;
   return {
-    beforeId: movingDown ? (ids[to + 1] ?? null) : neighborId,
-    position: to,
+    over(id: string) {
+      if (id === source) return true;
+      const index = positions.get(id);
+      if (index === undefined) return false;
+      slot = index < slot ? index : index + 1;
+      return true;
+    },
+    get position() {
+      return slot;
+    },
+    get move(): SwimlaneMove | null {
+      if (slot === origin) return null;
+      return { swimlaneId: source, beforeId: remaining[slot] ?? null, offset: slot - origin };
+    },
   };
 }

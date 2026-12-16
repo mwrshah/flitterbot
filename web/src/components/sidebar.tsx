@@ -2,7 +2,7 @@ import { Button as ButtonPrimitive } from "@base-ui/react/button";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, Link, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { cn } from "cn";
-import { ChevronDownIcon, ChevronUpIcon, PinIcon, PinOffIcon, PlusIcon } from "lucide-react";
+import { PinIcon, PinOffIcon, PlusIcon } from "lucide-react";
 import {
   type MouseEvent,
   memo,
@@ -32,15 +32,16 @@ import { useModifierLabel } from "@/hooks/platform";
 import { useCreateSwimlane } from "@/hooks/use-create-swimlane";
 import { useLastSwimlanePath } from "@/hooks/use-last-swimlane-path";
 import { useReopenSwimlane } from "@/hooks/use-reopen-swimlane";
+import { useSwimlaneDrag } from "@/hooks/use-swimlane-drag";
 import { useWhyDidYouRender } from "@/hooks/use-why-did-you-render";
 import { sessionSearchQueryOptions, statusQueryOptions } from "@/lib/queries";
 import { useShortcutBindingLabel, useShortcuts } from "@/lib/shortcuts";
 import { projectSidebarRows } from "@/lib/sidebar-search";
-import { groupSwimlanes, projectRelativeMove, swimlaneOrderGroup } from "@/lib/swimlane-ordering";
+import type { SwimlaneMove } from "@/lib/swimlane-ordering";
 import { getSwimlaneRecoveryKind, type SwimlaneRecoveryKind } from "@/lib/swimlane-recovery";
 import { getSwimlaneShortcutTargets } from "@/lib/swimlane-route-targets";
 import { handleTextInputKeyDown } from "@/lib/text-input";
-import type { SwimlaneStatus, SwimlaneSummary } from "@/lib/types";
+import type { StatusResponse, SwimlaneStatus, SwimlaneSummary } from "@/lib/types";
 import { getStreamSlotShortcutActionId } from "../../../src/shortcuts/catalog.ts";
 
 function piStatusDotClass(status: SwimlaneStatus | undefined): string {
@@ -222,8 +223,8 @@ type PickerCursor = {
   scrollFrame?: number;
 };
 
-const pickerSelectedRowClass =
-  "data-[search-selected=true]:bg-background-hover data-[search-selected=true]:text-text";
+const swimlaneRowClass =
+  "data-[search-selected=true]:bg-background-hover data-[search-selected=true]:text-text data-dragging:bg-background-selected! data-dragging:text-text! data-dragging:transition-none data-[dragging=gap]:opacity-0";
 const EMPTY_SESSION_MATCH_COUNTS = new Map<string, number>();
 
 function getAdjacentPickerIndex(current: number, direction: 1 | -1, length: number): number {
@@ -299,7 +300,7 @@ const SwimlaneRow = memo(function SwimlaneRow({
             data-search-key={row.swimlaneId}
             className={cn(
               "group flex items-center justify-between px-2 py-1.5 rounded-md text-sm transition-colors",
-              pickerSelectedRowClass,
+              swimlaneRowClass,
               active
                 ? "bg-background-selected text-text"
                 : "text-text-muted hover:bg-background-hover hover:text-text data-popup-open:bg-background-hover data-popup-open:text-text",
@@ -339,7 +340,7 @@ const SwimlaneRow = memo(function SwimlaneRow({
           data-search-key={row.swimlaneId}
           className={cn(
             "group flex items-center gap-2 px-2 py-1.5 rounded-md text-sm transition-colors",
-            pickerSelectedRowClass,
+            swimlaneRowClass,
             active
               ? "bg-background-selected text-text"
               : "text-text-muted hover:bg-background-hover hover:text-text data-popup-open:bg-background-hover data-popup-open:text-text",
@@ -432,7 +433,7 @@ function CollapsibleSwimlaneSection({
         <span className="decoration-dotted underline-offset-2 group-hover:underline">{title}</span>
         {collapsed && <span className="ml-auto mr-1.5">+{rows.length}</span>}
       </button>
-      {!collapsed && <div>{rows.map(renderRow)}</div>}
+      {!collapsed && <div className="swimlane-list">{rows.map(renderRow)}</div>}
     </div>
   );
 }
@@ -444,7 +445,6 @@ const SwimlaneRows = memo(function SwimlaneRows({
   emptyQuery,
   currentSwimlaneId,
   swimlaneShortcuts,
-  searching,
   actionsDisabled,
   onLinkClick,
   pinSwimlane,
@@ -457,7 +457,6 @@ const SwimlaneRows = memo(function SwimlaneRows({
   pinnedClosedRows: readonly SidebarSwimlaneRow[];
   emptyQuery?: string;
   currentSwimlaneId?: string;
-  searching: boolean;
   swimlaneShortcuts: ReadonlyMap<string, number>;
   actionsDisabled: boolean;
   onLinkClick: (event: MouseEvent<HTMLAnchorElement>) => void;
@@ -467,75 +466,24 @@ const SwimlaneRows = memo(function SwimlaneRows({
   closeSwimlane: CloseSwimlane;
 }) {
   useWhyDidYouRender?.("SwimlaneRows", {});
-  const { apiClient } = getRouteApi("__root__").useRouteContext();
-  const queryClient = useQueryClient();
-  const move = useMutation({
-    mutationFn: ({ swimlaneId, beforeId }: { swimlaneId: string; beforeId: string | null }) =>
-      apiClient.moveSwimlane(swimlaneId, beforeId),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["status"] }),
-    onError: (error) => toast.error(`Failed to move swimlane: ${error.message}`),
-  });
-  const groups = groupSwimlanes(
-    [...openRows, ...closedRows, ...pinnedClosedRows].flatMap((row) =>
-      searching || row.primary || row.swimlane.userId === undefined ? [] : [row.swimlane],
-    ),
+  const renderRow = (row: SidebarSwimlaneRow) => (
+    <SwimlaneRow
+      key={row.swimlaneId}
+      row={row}
+      active={currentSwimlaneId === row.swimlaneId}
+      shortcut={swimlaneShortcuts.get(row.swimlaneId)}
+      actionsDisabled={actionsDisabled}
+      onLinkClick={onLinkClick}
+      pinSwimlane={pinSwimlane}
+      renameSwimlane={renameSwimlane}
+      reopenSwimlane={reopenSwimlane}
+      closeSwimlane={closeSwimlane}
+    />
   );
-
-  const renderRow = (row: SidebarSwimlaneRow) => {
-    const group = groups[swimlaneOrderGroup(row.swimlane)] ?? [];
-    const index = group.findIndex((lane) => lane.id === row.swimlaneId);
-    const moveButton = (direction: "up" | "down") => {
-      const neighbor = group[index + (direction === "up" ? -1 : 1)];
-      const Icon = direction === "up" ? ChevronUpIcon : ChevronDownIcon;
-      return (
-        <button
-          type="button"
-          aria-label={`Move ${row.name} ${direction}`}
-          disabled={!neighbor}
-          aria-disabled={actionsDisabled || move.isPending || !neighbor}
-          className="flex size-6 items-center justify-center rounded text-text-muted hover:bg-background-hover hover:text-text disabled:opacity-30 focus-visible:ring-2 focus-visible:ring-border-pop"
-          onClick={() => {
-            if (!neighbor || actionsDisabled || move.isPending) return;
-            const target = projectRelativeMove(
-              group.map(({ id }) => id),
-              row.swimlaneId,
-              neighbor.id,
-            );
-            if (target) move.mutate({ swimlaneId: row.swimlaneId, beforeId: target.beforeId });
-          }}
-        >
-          <Icon className="size-4" />
-        </button>
-      );
-    };
-    return (
-      <div key={row.swimlaneId} className="group/row flex items-center">
-        <div className="min-w-0 flex-1">
-          <SwimlaneRow
-            row={row}
-            active={currentSwimlaneId === row.swimlaneId}
-            shortcut={swimlaneShortcuts.get(row.swimlaneId)}
-            actionsDisabled={actionsDisabled || move.isPending}
-            onLinkClick={onLinkClick}
-            pinSwimlane={pinSwimlane}
-            renameSwimlane={renameSwimlane}
-            reopenSwimlane={reopenSwimlane}
-            closeSwimlane={closeSwimlane}
-          />
-        </div>
-        {index >= 0 && group.length > 1 && (
-          <div className="flex shrink-0 group-hover/row:opacity-100 focus-within:opacity-100 [@media(hover:hover)]:opacity-0">
-            {moveButton("up")}
-            {moveButton("down")}
-          </div>
-        )}
-      </div>
-    );
-  };
 
   return (
     <>
-      {openRows.length > 0 && <div>{openRows.map(renderRow)}</div>}
+      {openRows.length > 0 && <div className="swimlane-list">{openRows.map(renderRow)}</div>}
 
       <CollapsibleSwimlaneSection
         title="Recently closed"
@@ -714,6 +662,26 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
     },
   });
 
+  const moveSwimlane = useMutation({
+    mutationFn: ({ swimlaneId, beforeId }: SwimlaneMove) =>
+      apiClient.moveSwimlane(swimlaneId, beforeId),
+    onMutate: ({ swimlaneId, offset }) => {
+      queryClient.setQueryData<StatusResponse>(["status"], (status) => {
+        if (!status) return status;
+        const swimlanes = [...status.swimlanes];
+        const index = swimlanes.findIndex((lane) => lane.id === swimlaneId);
+        if (index < 0) return status;
+        const moved = swimlanes.splice(index, 1);
+        swimlanes.splice(index + offset, 0, ...moved);
+        return { ...status, swimlanes };
+      });
+    },
+    onError: (error) => {
+      toast.error(`Failed to move swimlane: ${error.message}`);
+      return queryClient.invalidateQueries({ queryKey: ["status"] });
+    },
+  });
+
   const renameSwimlaneMutation = useMutation({
     mutationFn: ({ swimlaneId, name }: { swimlaneId: string; name: string }) =>
       apiClient.setSwimlaneName(swimlaneId, name),
@@ -746,7 +714,7 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
   const defaultSwimlaneId = status?.defaultSwimlaneId;
   const allSwimlanes = status?.swimlanes;
   const primary = allSwimlanes?.find((lane) => lane.id === defaultSwimlaneId);
-  const { allRows, swimlaneShortcuts } = useMemo(() => {
+  const { lanes, allRows, swimlaneShortcuts } = useMemo(() => {
     const lanes = (allSwimlanes ?? []).filter((lane) => lane !== primary);
     const allRows: SidebarSwimlaneRow[] = [
       ...(primary ? [primary] : []),
@@ -766,7 +734,7 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
         slot,
       ]),
     );
-    return { allRows, swimlaneShortcuts };
+    return { lanes, allRows, swimlaneShortcuts };
   }, [allSwimlanes, defaultSwimlaneId, primary]);
 
   const deferredQuery = useDeferredValue(query);
@@ -874,11 +842,20 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
     ? `Search (${swimlaneSearchShortcutHint.replaceAll("+", " + ")})`
     : "Search";
 
+  const actionsDisabled =
+    pinSwimlaneMutation.isPending || reopenSwimlaneMutation.isPending || moveSwimlane.isPending;
+  const drag = useSwimlaneDrag(
+    lanes,
+    actionsDisabled || !!normalizedQuery || !!normalizedDeferredQuery,
+    moveSwimlane.mutate,
+  );
+
   if (!status) return <div className="flex-1" />;
 
   return (
     <div
       ref={swimlaneListRef}
+      {...drag}
       className="min-h-0 w-[calc(100%+1px)] flex-1 overflow-x-hidden overflow-y-auto border-t-2 border-border-muted pb-3 pl-3 pr-0 pt-2 [scrollbar-gutter:stable]"
     >
       <div className="flex items-center justify-between mb-0.5">
@@ -1008,9 +985,8 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
         pinnedClosedRows={visiblePinnedClosedRows}
         emptyQuery={hasNoSearchResults ? deferredQuery.trim() : undefined}
         currentSwimlaneId={currentSwimlaneId}
-        searching={!!normalizedQuery || !!normalizedDeferredQuery}
         swimlaneShortcuts={swimlaneShortcuts}
-        actionsDisabled={pinSwimlaneMutation.isPending || reopenSwimlaneMutation.isPending}
+        actionsDisabled={actionsDisabled}
         onLinkClick={handleSwimlaneLinkClick}
         pinSwimlane={pinSwimlaneMutation.mutate}
         renameSwimlane={renameSwimlaneMutation.mutate}
