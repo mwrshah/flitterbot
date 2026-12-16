@@ -529,3 +529,14 @@
 .swimlane-list > [data-gap] ~ :not([data-dragging]) {
   order: 2;
 }
+
+.swimlane-drag-preview {
+  position: fixed;
+  z-index: 1000;
+  pointer-events: none;
+  overflow: hidden;
+  background: var(--background-selected);
+  color: var(--text);
+  opacity: 0.85;
+  transition: none;
+}

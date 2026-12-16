@@ -1,9 +1,43 @@
-import { type DragEvent, useRef } from "react";
+import { type DragEvent, useCallback, useEffect, useRef } from "react";
 import { type SwimlaneMove, swimlaneGap, swimlaneSiblings } from "@/lib/swimlane-ordering";
 import type { SwimlaneSummary } from "@/lib/types";
 
 function rowAt(target: EventTarget) {
   return target instanceof Element ? target.closest<HTMLAnchorElement>("a[data-search-key]") : null;
+}
+
+function showDragPreview(source: HTMLAnchorElement, event: DragEvent, slots: (Element | null)[]) {
+  const doc = source.ownerDocument;
+  const rect = source.getBoundingClientRect();
+  const preview = source.cloneNode(true) as HTMLAnchorElement;
+  preview.removeAttribute("id");
+  preview.removeAttribute("data-search-key");
+  preview.inert = true;
+  preview.classList.add("swimlane-drag-preview");
+  preview.style.width = `${rect.width}px`;
+  preview.style.left = `${rect.left - event.clientX}px`;
+  preview.style.top = `${rect.top - event.clientY}px`;
+  function follow({ clientX, clientY }: MouseEvent) {
+    preview.style.translate = `${clientX}px ${clientY}px`;
+  }
+  follow(event.nativeEvent);
+  doc.body.append(preview);
+  doc.addEventListener("dragover", follow, true);
+  const blank = doc.createElement("canvas");
+  blank.width = blank.height = 1;
+  event.dataTransfer.setDragImage(blank, 0, 0);
+  const slot = preview.querySelector("[data-row-slot]");
+  return {
+    showSlot(index: number) {
+      const target = slots[index];
+      if (slot && target)
+        slot.replaceChildren(...Array.from(target.children, (child) => child.cloneNode(true)));
+    },
+    remove() {
+      doc.removeEventListener("dragover", follow, true);
+      preview.remove();
+    },
+  };
 }
 
 export function useSwimlaneDrag(
@@ -15,15 +49,21 @@ export function useSwimlaneDrag(
     source: HTMLAnchorElement;
     gap: ReturnType<typeof swimlaneGap>;
     marker: HTMLAnchorElement | null;
+    blocked: HTMLElement[];
+    preview: ReturnType<typeof showDragPreview>;
   } | null>(null);
 
-  function finish() {
+  const finish = useCallback(() => {
     const current = drag.current;
     if (!current) return;
     if (current.marker) delete current.marker.dataset.gap;
+    current.preview.remove();
+    for (const row of current.blocked) delete row.dataset.dropBlocked;
     delete current.source.dataset.dragging;
     drag.current = null;
-  }
+  }, []);
+
+  useEffect(() => finish, [finish]);
 
   function preview(event: DragEvent) {
     const current = drag.current;
@@ -34,6 +74,7 @@ export function useSwimlaneDrag(
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
     if (previous === current.gap.position) return;
+    current.preview.showSlot(current.gap.position);
     if (current.marker) delete current.marker.dataset.gap;
     current.marker = row;
     row.dataset.gap = current.gap.position < previous ? "before" : "after";
@@ -49,16 +90,28 @@ export function useSwimlaneDrag(
         event.preventDefault();
         return;
       }
-      drag.current = { source, gap: swimlaneGap(ids, id), marker: null };
-      source.dataset.dragging = "preview";
-      const rect = source.getBoundingClientRect();
+      const allowed = new Set(ids);
+      const blocked: HTMLElement[] = [];
+      const slots: (Element | null)[] = [];
+      for (const row of event.currentTarget.querySelectorAll<HTMLElement>("a[data-search-key]")) {
+        if (allowed.has(row.dataset.searchKey ?? "")) {
+          slots.push(row.querySelector("[data-row-slot]"));
+        } else {
+          row.dataset.dropBlocked = "true";
+          blocked.push(row);
+        }
+      }
       event.dataTransfer.clearData();
       event.dataTransfer.setData("application/x-flitterbot-swimlane", id);
       event.dataTransfer.effectAllowed = "move";
-      event.dataTransfer.setDragImage(source, event.clientX - rect.left, event.clientY - rect.top);
-      requestAnimationFrame(() => {
-        if (drag.current?.source === source) source.dataset.dragging = "gap";
-      });
+      drag.current = {
+        source,
+        gap: swimlaneGap(ids, id),
+        marker: null,
+        blocked,
+        preview: showDragPreview(source, event, slots),
+      };
+      source.dataset.dragging = "true";
     },
     onDragEnter: preview,
     onDragOver: preview,

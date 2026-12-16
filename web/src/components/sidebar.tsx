@@ -4,6 +4,7 @@ import { getRouteApi, Link, useNavigate, useRouter, useRouterState } from "@tans
 import { cn } from "cn";
 import { PinIcon, PinOffIcon, PlusIcon } from "lucide-react";
 import {
+  Fragment,
   type MouseEvent,
   memo,
   type ReactElement,
@@ -224,7 +225,7 @@ type PickerCursor = {
 };
 
 const swimlaneRowClass =
-  "data-[search-selected=true]:bg-background-hover data-[search-selected=true]:text-text data-dragging:bg-background-selected! data-dragging:text-text! data-dragging:transition-none data-[dragging=gap]:opacity-0";
+  "data-[search-selected=true]:bg-background-hover data-[search-selected=true]:text-text data-dragging:opacity-0 data-drop-blocked:opacity-35";
 const EMPTY_SESSION_MATCH_COUNTS = new Map<string, number>();
 
 function getAdjacentPickerIndex(current: number, direction: 1 | -1, length: number): number {
@@ -357,37 +358,18 @@ const SwimlaneRow = memo(function SwimlaneRow({
             )}
           />
           {label}
-          {shortcutLabel && pinned ? (
-            <span className="relative ml-2 shrink-0">
-              <ShortcutHint
-                label={shortcutLabel}
-                variant="compact"
-                className="group-hover:invisible group-focus-within:invisible"
-              />
-              <button
-                type="button"
-                aria-label="Unpin swimlane"
-                className="group/pin absolute inset-0 m-auto inline-flex size-3 shrink-0 items-center justify-center text-text-muted opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 hover:text-text"
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  pinSwimlane({ swimlaneId: swimlane.id, pinned: false });
-                }}
-              >
-                <PinIcon className="size-3 group-hover/pin:hidden" />
-                <PinOffIcon className="hidden size-3 group-hover/pin:block" />
-              </button>
-            </span>
-          ) : (
-            <>
-              {shortcutLabel && (
-                <ShortcutHint label={shortcutLabel} variant="compact" className="ml-2 shrink-0" />
-              )}
-              {pinned && (
+          <span data-row-slot="" className="contents">
+            {shortcutLabel && pinned ? (
+              <span className="relative ml-2 shrink-0">
+                <ShortcutHint
+                  label={shortcutLabel}
+                  variant="compact"
+                  className="group-hover:invisible group-focus-within:invisible"
+                />
                 <button
                   type="button"
                   aria-label="Unpin swimlane"
-                  className="group/pin ml-auto mr-0.5 inline-flex size-3 shrink-0 items-center justify-center text-text-muted hover:text-text"
+                  className="group/pin absolute inset-0 m-auto inline-flex size-3 shrink-0 items-center justify-center text-text-muted opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 hover:text-text"
                   onClick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
@@ -397,9 +379,30 @@ const SwimlaneRow = memo(function SwimlaneRow({
                   <PinIcon className="size-3 group-hover/pin:hidden" />
                   <PinOffIcon className="hidden size-3 group-hover/pin:block" />
                 </button>
-              )}
-            </>
-          )}
+              </span>
+            ) : (
+              <>
+                {shortcutLabel && (
+                  <ShortcutHint label={shortcutLabel} variant="compact" className="ml-2 shrink-0" />
+                )}
+                {pinned && (
+                  <button
+                    type="button"
+                    aria-label="Unpin swimlane"
+                    className="group/pin ml-auto mr-0.5 inline-flex size-3 shrink-0 items-center justify-center text-text-muted hover:text-text"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      pinSwimlane({ swimlaneId: swimlane.id, pinned: false });
+                    }}
+                  >
+                    <PinIcon className="size-3 group-hover/pin:hidden" />
+                    <PinOffIcon className="hidden size-3 group-hover/pin:block" />
+                  </button>
+                )}
+              </>
+            )}
+          </span>
         </Link>
       )}
     />
@@ -483,7 +486,21 @@ const SwimlaneRows = memo(function SwimlaneRows({
 
   return (
     <>
-      {openRows.length > 0 && <div className="swimlane-list">{openRows.map(renderRow)}</div>}
+      {openRows.length > 0 && (
+        <div className="swimlane-list">
+          {openRows.map((row, index) => (
+            <Fragment key={row.swimlaneId}>
+              {openRows[index - 1]?.swimlane.pinned && !row.swimlane.pinned && (
+                <div
+                  aria-hidden="true"
+                  className="relative h-0 after:absolute after:inset-x-0 after:z-10 after:h-px after:bg-border after:pointer-events-none"
+                />
+              )}
+              {renderRow(row)}
+            </Fragment>
+          ))}
+        </div>
+      )}
 
       <CollapsibleSwimlaneSection
         title="Recently closed"
