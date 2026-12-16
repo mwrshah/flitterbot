@@ -4,18 +4,18 @@ import type { FlitterbotWsClient } from "@/lib/ws";
 import { latestHistoryPosition, surfaceQueryKey } from "./conversation-history.ts";
 import { conversationState } from "./conversation-state.ts";
 
-const INPUT_SURFACE_EVENT_TYPES = ["error", "stream_surfaced"];
+const INPUT_SURFACE_EVENT_TYPES = ["error", "swimlane_surfaced"];
 
-type WsMode = "surface" | "pi-session";
+type WsMode = "surface" | "swimlane";
 
 type SubscriptionTarget = {
-  piSessionId: string;
+  swimlaneId: string;
   eventTypes?: string[];
 };
 
 type MatchWithWsData = {
   staticData?: { wsMode?: WsMode };
-  params?: { piSessionId?: string };
+  params?: { id?: string };
 };
 
 function resolveSubscriptionTarget(router: AnyRouter): SubscriptionTarget | null {
@@ -25,11 +25,9 @@ function resolveSubscriptionTarget(router: AnyRouter): SubscriptionTarget | null
 
   switch (activeMatch.staticData?.wsMode) {
     case "surface":
-      return { piSessionId: "*", eventTypes: INPUT_SURFACE_EVENT_TYPES };
-    case "pi-session":
-      return activeMatch.params?.piSessionId
-        ? { piSessionId: activeMatch.params.piSessionId }
-        : null;
+      return { swimlaneId: "*", eventTypes: INPUT_SURFACE_EVENT_TYPES };
+    case "swimlane":
+      return activeMatch.params?.id ? { swimlaneId: activeMatch.params.id } : null;
     default:
       return null;
   }
@@ -37,7 +35,7 @@ function resolveSubscriptionTarget(router: AnyRouter): SubscriptionTarget | null
 
 function sameTarget(a: SubscriptionTarget | null, b: SubscriptionTarget | null): boolean {
   if (a === null || b === null) return a === b;
-  if (a.piSessionId !== b.piSessionId) return false;
+  if (a.swimlaneId !== b.swimlaneId) return false;
   if (a.eventTypes === undefined || b.eventTypes === undefined)
     return a.eventTypes === b.eventTypes;
   const bEventTypes = b.eventTypes;
@@ -63,22 +61,22 @@ export function setupWsRouteSubscriptions(
     }
 
     const shouldRefreshStatus =
-      hasAppliedRoute && nextTarget !== null && nextTarget.piSessionId !== "*";
-    const leavingSurface = activeTarget?.piSessionId === "*" && nextTarget?.piSessionId !== "*";
+      hasAppliedRoute && nextTarget !== null && nextTarget.swimlaneId !== "*";
+    const leavingSurface = activeTarget?.swimlaneId === "*" && nextTarget?.swimlaneId !== "*";
 
-    if (activeTarget && activeTarget.piSessionId !== "*") {
-      conversationState.clear(activeTarget.piSessionId);
+    if (activeTarget && activeTarget.swimlaneId !== "*") {
+      conversationState.clear(activeTarget.swimlaneId);
     }
     activeTarget = nextTarget;
 
     if (nextTarget) {
-      if (nextTarget.piSessionId !== "*") {
+      if (nextTarget.swimlaneId !== "*") {
         wsClient.setResumePosition(
-          nextTarget.piSessionId,
-          latestHistoryPosition(queryClient, nextTarget.piSessionId),
+          nextTarget.swimlaneId,
+          latestHistoryPosition(queryClient, nextTarget.swimlaneId),
         );
       }
-      wsClient.setSessionSubscription(nextTarget.piSessionId, nextTarget.eventTypes);
+      wsClient.setSessionSubscription(nextTarget.swimlaneId, nextTarget.eventTypes);
     } else {
       wsClient.clearSessionSubscription();
     }

@@ -120,20 +120,20 @@ function ThinkingBlock({ content, streaming = false }: { content: string; stream
   );
 }
 
-function ToolBlock({ tool, piSessionId }: { tool: ConversationToolBlock; piSessionId: string }) {
+function ToolBlock({ tool, swimlaneId }: { tool: ConversationToolBlock; swimlaneId: string }) {
   useWhyDidYouRender?.("ToolBlock", {});
-  return <ToolMessage item={tool.start} endItem={tool.end} piSessionId={piSessionId} />;
+  return <ToolMessage item={tool.start} endItem={tool.end} swimlaneId={swimlaneId} />;
 }
 
 function AssistantContents({
   message,
   tools,
-  piSessionId,
+  swimlaneId,
   activeContentIndexes,
 }: {
   message?: ChatTimelineMessage;
   tools: ConversationToolBlock[];
-  piSessionId: string;
+  swimlaneId: string;
   activeContentIndexes?: ReadonlySet<number>;
 }) {
   useWhyDidYouRender?.("AssistantContents", {});
@@ -160,7 +160,7 @@ function AssistantContents({
         <ToolBlock
           key={`tool:${index}:${block.tool.start.toolUseId}`}
           tool={block.tool}
-          piSessionId={piSessionId}
+          swimlaneId={swimlaneId}
         />,
       );
     }
@@ -170,7 +170,7 @@ function AssistantContents({
 
 type ChatMessageRowProps = {
   row: ConversationRow;
-  piSessionId: string;
+  swimlaneId: string;
   isSessionBusy?: boolean;
   onPrune?: (piEntryId: string) => void;
   onFork?: (piEntryId: string) => void;
@@ -212,7 +212,7 @@ function UserMessageRow({
                   <img
                     key={`${image.mimeType}:${index}`}
                     src={`data:${image.mimeType};base64,${image.data}`}
-                    alt="Attached image"
+                    alt="Attachment"
                     className="max-h-[240px] max-w-[240px] rounded-lg object-contain"
                   />
                 ))}
@@ -234,16 +234,16 @@ function UserMessageRow({
 
 function AssistantMessageRow({
   row,
-  piSessionId,
+  swimlaneId,
   isSessionBusy = false,
-}: Pick<ChatMessageRowProps, "row" | "piSessionId" | "isSessionBusy">) {
+}: Pick<ChatMessageRowProps, "row" | "swimlaneId" | "isSessionBusy">) {
   useWhyDidYouRender?.("AssistantMessageRow", {});
   const message = row.message;
   const [copyTarget, setCopyTarget] = useState<HTMLElement | null>(null);
   return (
     <div className="relative">
       <div ref={setCopyTarget} className="mt-2 flex flex-col gap-1 px-4 pr-6">
-        <AssistantContents message={message} tools={row.tools} piSessionId={piSessionId} />
+        <AssistantContents message={message} tools={row.tools} swimlaneId={swimlaneId} />
       </div>
       {row.copyText && (!isSessionBusy || !row.isCurrentTurn) && (
         <MessageCopyButton text={row.copyText} target={copyTarget} variant="assistant" />
@@ -254,7 +254,7 @@ function AssistantMessageRow({
 
 export function ChatMessageRow({
   row,
-  piSessionId,
+  swimlaneId,
   isSessionBusy = false,
   onPrune,
   onFork,
@@ -263,16 +263,16 @@ export function ChatMessageRow({
   return row.message?.role === "user" ? (
     <UserMessageRow message={row.message} onPrune={onPrune} onFork={onFork} />
   ) : (
-    <AssistantMessageRow row={row} piSessionId={piSessionId} isSessionBusy={isSessionBusy} />
+    <AssistantMessageRow row={row} swimlaneId={swimlaneId} isSessionBusy={isSessionBusy} />
   );
 }
 
 function StreamingAssistantContents({
   streaming,
-  piSessionId,
+  swimlaneId,
 }: {
   streaming: ConversationStreamingState;
-  piSessionId: string;
+  swimlaneId: string;
 }) {
   useWhyDidYouRender?.("StreamingAssistantContents", {});
   const indexedBlocks = [...streaming.blocks.entries()].sort(([a], [b]) => a - b);
@@ -308,7 +308,7 @@ function StreamingAssistantContents({
         <AssistantContents
           message={message}
           tools={tools}
-          piSessionId={piSessionId}
+          swimlaneId={swimlaneId}
           activeContentIndexes={activeContentIndexes}
         />
       </div>
@@ -316,15 +316,15 @@ function StreamingAssistantContents({
   );
 }
 
-export function StreamingAssistantRow({ piSessionId }: { piSessionId: string }) {
+export function StreamingAssistantRow({ swimlaneId }: { swimlaneId: string }) {
   useWhyDidYouRender?.("StreamingAssistantRow", {});
-  const streaming = useConversationStreaming(piSessionId);
+  const streaming = useConversationStreaming(swimlaneId);
   if (!streaming) return null;
   return (
     <StreamingAssistantContents
       key={streaming.messageId}
       streaming={streaming}
-      piSessionId={piSessionId}
+      swimlaneId={swimlaneId}
     />
   );
 }

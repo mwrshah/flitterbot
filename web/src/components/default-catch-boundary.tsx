@@ -25,7 +25,11 @@ export function DefaultCatchBoundary({ error }: ErrorComponentProps) {
         <div className="card-content stack gap-md">
           <ErrorComponent error={error} />
           <div className="row gap-sm wrap align-center">
-            <button className="button button-secondary" onClick={() => router.invalidate()}>
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={() => router.invalidate()}
+            >
               Try again
             </button>
             <Link

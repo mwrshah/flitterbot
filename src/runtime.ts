@@ -6,15 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { AgentSession, CompactionResult, ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { ProviderAuthManager } from "./auth/provider-auth.ts";
 import { type BlackboardDatabase, openBlackboard, pingBlackboard } from "./blackboard/db.ts";
-import {
-  getLastDatetimeReportedAt,
-  touchDatetimeReportedAt,
-  touchPiPrompt,
-  updatePiSessionModelMirror,
-} from "./blackboard/pi-sessions.ts";
 import { clearAllHealthFlags, setHealthFlag } from "./blackboard/query-health-flags.ts";
 import {
   getRecentDefaultMessages,
@@ -31,19 +24,18 @@ import {
   updateSessionStop,
 } from "./blackboard/query-sessions.ts";
 import {
-  CLOSED_STREAM_LOOKBACK_HOURS,
-  getLatestStreamCreatedAt,
-  getStreamById,
-  getStreamByName,
-  getStreamPiSessionId,
-  getStreamPiSessionRow,
-  isTerminalStreamPiSession,
-  listClosedStreams,
-  listOpenStreams,
-  resetClosedStreams,
-  setStreamName,
-  setStreamType,
-} from "./blackboard/query-streams.ts";
+  deleteClosedSwimlanes,
+  getLatestDefaultSwimlane,
+  getLatestSwimlaneCreatedAt,
+  getSwimlaneById,
+  getSwimlaneByName,
+  listOpenSwimlanes,
+  listRecentlyClosedSwimlanes,
+  setSwimlaneModel as persistSwimlaneModel,
+  setSwimlaneName,
+  touchSwimlaneDatetime,
+  touchSwimlanePrompt,
+} from "./blackboard/swimlanes.ts";
 import { createQueryBlackboardTool } from "./blackboard/tool-query-blackboard.ts";
 import { classifyContextRelevance } from "./classifier/context-relevance.ts";
 import { updateConfiguration } from "./config/documents.ts";
@@ -60,13 +52,13 @@ import type {
   DirectSessionMessageResponse,
   HookResponse,
   MessageMetadata,
-  PiSessionModelInfo,
   RuntimeWhatsAppControlResponse,
   ClaudeSessionListItem as SessionListItem,
   StatusResponse,
-  StreamRoutingMeta,
-  StreamSurfacedWebSocketEvent,
-  StreamType,
+  SwimlaneModelInfo,
+  SwimlaneRoutingMeta,
+  SwimlaneSurfacedWebSocketEvent,
+  SwimlaneType,
   TranscriptPageResponse,
 } from "./contracts/index.ts";
 import { executeCloseSwimlane } from "./custom-tools/close-swimlane.ts";
@@ -75,21 +67,21 @@ import { executeSetUpWorktree } from "./custom-tools/set-up-worktree.ts";
 import { BLACKBOARD_PATH } from "./paths.ts";
 import { createPiModelRuntime } from "./pi-auth.ts";
 import { formatDatetimeBlock } from "./prompts/datetime.ts";
-import { readPiSessionHeaderId } from "./streams/create-agent.ts";
-import type { FlitterbotTool } from "./streams/flitterbot-extension.ts";
-import { formatPromptWithContext } from "./streams/format-prompt.ts";
+import type { FlitterbotTool } from "./swimlanes/flitterbot-extension.ts";
+import { formatPromptWithContext } from "./swimlanes/format-prompt.ts";
 import {
-  formatStreamPrompt,
+  formatSwimlanePrompt,
   resolveTmuxBootstrapMessage,
   stripInjectedDatetimeBlocks,
-} from "./streams/format-stream-prompt.ts";
-import { type ManagedPiSession, PiSessionManager } from "./streams/pi-session-manager.ts";
-import { stripStreamNamePrefix } from "./streams/strip-name-prefix.ts";
-import type { QueueItem, QueueSource } from "./streams/turn-queue.ts";
+} from "./swimlanes/format-swimlane-prompt.ts";
+import type { ForkSource } from "./swimlanes/session-file.ts";
+import { stripSwimlaneNamePrefix } from "./swimlanes/strip-name-prefix.ts";
+import { type ManagedSwimlane, SwimlaneManager } from "./swimlanes/swimlane-manager.ts";
+import type { QueueItem, QueueSource } from "./swimlanes/turn-queue.ts";
 import {
   clearWorktreePathIfStale,
   shouldReconcileWorktreeOnRecovery,
-} from "./streams/worktree-link.ts";
+} from "./swimlanes/worktree-link.ts";
 import { fireAndForgetPeriodicTaskSync } from "./tasks/periodic-sync.ts";
 import { killTmuxSession } from "./tmux-sessions/tmux.ts";
 import { readTranscriptPage } from "./transcript/transcript.ts";
@@ -111,6 +103,7 @@ type EnqueueInput = {
   webClientId?: string;
   images?: Array<{ data: string; mimeType: string }>;
   serverMessageId?: string;
+  targetSwimlaneId?: string;
 };
 
 const ACCEPTED_HOOK_EVENTS = new Set(["session-start", "stop", "session-end"]);
@@ -120,13 +113,13 @@ export class ControlSurfaceRuntime {
   readonly runtimeInstanceId = crypto.randomUUID();
   readonly startedAt = Date.now();
   readonly wsHub: WebSocketHub;
-  readonly sessionManager: PiSessionManager;
+  readonly swimlaneManager: SwimlaneManager;
   readonly providerAuth: ProviderAuthManager;
   server?: http.Server;
   private stopping = false;
   private maintenanceTimer?: NodeJS.Timeout;
   private readonly sessionReloads = new Map<string, Promise<void>>();
-  private readonly compactionClaims = new WeakSet<ManagedPiSession>();
+  private readonly compactionClaims = new WeakSet<ManagedSwimlane>();
   private whatsappStatusWatcher?: fs.FSWatcher;
   private whatsappStatusCache: {
     status: ControlSurfaceWhatsAppStatus;
@@ -150,7 +143,7 @@ export class ControlSurfaceRuntime {
     }
     this.blackboard = openBlackboard(BLACKBOARD_PATH);
     this.wsHub = new WebSocketHub(this.handleWebSocketMessage.bind(this));
-    this.sessionManager = new PiSessionManager(
+    this.swimlaneManager = new SwimlaneManager(
       this.blackboard,
       this.wsHub,
       this.runtimeInstanceId,
@@ -172,7 +165,7 @@ export class ControlSurfaceRuntime {
 
   async resolveModelRuntime(): Promise<ModelRuntime> {
     return (
-      this.sessionManager.getDefault()?.runtime?.services.modelRuntime ??
+      this.swimlaneManager.getDefault()?.runtime?.services.modelRuntime ??
       createPiModelRuntime(this.config.controlSurfaceAgentDir)
     );
   }
@@ -183,69 +176,36 @@ export class ControlSurfaceRuntime {
       allowModelNetwork: true,
     });
 
-    this.sessionManager.reconcileAllStreamSessionFiles();
+    this.swimlaneManager.reconcileAllSwimlaneSessionFiles();
 
     const defaultUser = (await loadWhatsAppConfig()).defaultUser;
-    if (defaultUser) {
-      const adopted = this.blackboard
-        .prepare("UPDATE streams SET stream_user = ? WHERE type = 'work' AND stream_user IS NULL")
-        .run(defaultUser);
-      if (adopted.changes > 0) {
-        this.blackboard
-          .prepare(
-            "UPDATE pi_sessions SET session_user = ? WHERE session_user IS NULL AND stream_id IN (SELECT id FROM streams WHERE stream_user = ?)",
-          )
-          .run(defaultUser, defaultUser);
-        this.log(`adopted ${adopted.changes} legacy work stream(s) to owner "${defaultUser}"`);
-      }
-      const adoptedDefaults = this.blackboard
-        .prepare(
-          "UPDATE pi_sessions SET session_user = ? WHERE role = 'default' AND stream_id IS NULL AND session_user IS NULL",
-        )
-        .run(defaultUser);
-      if (adoptedDefaults.changes > 0) {
-        this.log(
-          `adopted ${adoptedDefaults.changes} legacy default session(s) to owner "${defaultUser}"`,
-        );
-      }
-    }
-
     if (this.config.wipeStreamsOnStart) {
-      const closed = resetClosedStreams(this.blackboard);
+      const closed = deleteClosedSwimlanes(this.blackboard);
       if (closed > 0)
-        this.log(`wiped ${closed} closed stream(s) on startup (wipeStreamsOnStart=true)`);
+        this.log(`wiped ${closed} closed swimlane(s) on startup (wipeStreamsOnStart=true)`);
     }
 
-    await this.sessionManager.createDefault(this.createCustomTools("default"), defaultUser ?? null);
+    const primary = await this.swimlaneManager.createDefault(
+      (id) => this.createCustomTools("default", id),
+      defaultUser ?? null,
+    );
     fireAndForgetPeriodicTaskSync(this.config, this.log.bind(this));
 
-    const openStreams = listOpenStreams(this.blackboard);
-    for (const ws of openStreams) {
-      const latest = getStreamPiSessionRow(this.blackboard, ws.id);
-      const streamsRow =
-        latest?.role === "orchestrator" && !isTerminalStreamPiSession(latest) ? latest : null;
-
-      if (streamsRow) {
-        this.sessionManager.requireRestorableStreamPiSession(ws.id);
-        this.sessionManager.rehydrateStreamSession(
-          ws.id,
-          ws.name,
-          streamsRow.pi_session_id,
-          streamsRow.session_file,
-          streamsRow.started_at,
-          streamsRow.model_provider,
-          streamsRow.model_id,
-        );
-      } else {
+    const openSwimlanes = listOpenSwimlanes(this.blackboard);
+    for (const row of openSwimlanes) {
+      if (row.id === primary.swimlaneId) continue;
+      try {
+        this.swimlaneManager.rehydrateSwimlane(row);
+      } catch (error) {
         this.log(
-          `skipping stream session spawn for open stream "${ws.name}" (${ws.id}) — no alive pi_session; awaiting explicit Recover`,
+          `leaving swimlane "${row.name}" (${row.id}) dormant: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }
-    if (openStreams.length > 0) {
-      this.log(`rehydrated ${openStreams.length} stream session(s) for open streams`);
+    if (openSwimlanes.length > 1) {
+      this.log(`rehydrated ${openSwimlanes.length - 1} persisted swimlane(s)`);
     }
-    await this.ensureWhatsAppUserDefaultStreams();
+    await this.ensureWhatsAppUserDefaultSwimlanes();
 
     await this.ensureWhatsAppDaemon();
     await this.refreshWhatsAppStatus();
@@ -266,7 +226,7 @@ export class ControlSurfaceRuntime {
     if (this.maintenanceTimer) clearInterval(this.maintenanceTimer);
     this.unwatchWhatsAppStatusSignal();
     this.providerAuth.stop();
-    await this.sessionManager.disposeAll();
+    await this.swimlaneManager.disposeAll();
     try {
       await this.stopWhatsAppDaemon();
       await this.refreshWhatsAppStatus();
@@ -307,32 +267,22 @@ export class ControlSurfaceRuntime {
     input.text = input.text.trim();
 
     if (input.text === "/clear") {
-      const targetSessionId = (input.metadata?._targetSessionId as string | undefined)?.trim();
-      const target = targetSessionId
-        ? this.sessionManager.getByPiSessionId(targetSessionId)
-        : undefined;
-      const routedStreamId =
-        typeof input.metadata?.stream_id === "string" ? input.metadata.stream_id.trim() : "";
-      const targetStreamId = (target?.streamId ?? routedStreamId) || undefined;
-      const targetStream = targetStreamId ? getStreamById(this.blackboard, targetStreamId) : null;
-
-      if (targetStreamId && targetStream) {
-        const streamPiSessionId =
-          targetSessionId ?? getStreamPiSessionId(this.blackboard, targetStreamId);
-        throw new Error(
-          `/clear is unavailable for stream-backed Pi sessions; stream ${targetStreamId} keeps immutable Pi identity ${streamPiSessionId ?? "unknown"}`,
-        );
-      }
-
-      const defaultPiSessionId = this.sessionManager.getDefault()?.piSessionId;
+      const targetSwimlaneId = input.targetSwimlaneId?.trim();
+      const defaultSwimlaneId = this.swimlaneManager.getDefault()?.swimlaneId;
       const targetsDefaultSession =
-        (!input.metadata?.stream_id && !targetSessionId) ||
-        (!!targetSessionId && targetSessionId === defaultPiSessionId);
+        (!input.metadata?.swimlane_id && !targetSwimlaneId) ||
+        (!!targetSwimlaneId && targetSwimlaneId === defaultSwimlaneId);
       if (targetsDefaultSession) {
-        this.log("/clear: resetting default session");
-        void this.sessionManager
-          .resetDefault()
-          .then(() => {
+        this.log("/clear: replacing default swimlane");
+        void loadWhatsAppConfig()
+          .then(({ defaultUser }) =>
+            this.swimlaneManager.resetDefault(
+              (id) => this.createCustomTools("default", id),
+              defaultUser ?? null,
+            ),
+          )
+          .then((replacement) => {
+            this.announceSwimlaneCreation(replacement);
             fireAndForgetPeriodicTaskSync(this.config, this.log.bind(this));
             this.enqueueDefaultAgentFirstMessage("clear");
           })
@@ -343,6 +293,7 @@ export class ControlSurfaceRuntime {
           });
         return { ok: true, cleared: true };
       }
+      throw new Error("/clear is only available for the primary default swimlane");
     }
 
     if (input.text === "/reload") {
@@ -356,19 +307,19 @@ export class ControlSurfaceRuntime {
       const customInstructions = input.text.startsWith("/compact ")
         ? input.text.slice("/compact ".length).trim()
         : undefined;
-      const piSessionId = this.resolveCompactTargetPiSessionId(input.metadata);
-      this.log(`/compact: compacting session ${piSessionId ?? "<none>"}`);
+      const swimlaneId = this.resolveSwimlaneTarget(input.targetSwimlaneId, input.metadata);
+      this.log(`/compact: compacting session ${swimlaneId ?? "<none>"}`);
       void (async () => {
         try {
-          if (!piSessionId) throw new Error("No pi session available to compact");
-          await this.compactPiSession(piSessionId, customInstructions);
+          if (!swimlaneId) throw new Error("No pi session available to compact");
+          await this.compactSwimlane(swimlaneId, customInstructions);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           this.log(`/compact failed: ${message}`);
           this.wsHub.broadcast({
             type: "error",
             message: `Compact failed: ${message}`,
-            ...(piSessionId ? { piSessionId } : {}),
+            ...(swimlaneId ? { swimlaneId } : {}),
           });
         }
       })();
@@ -376,12 +327,12 @@ export class ControlSurfaceRuntime {
     }
 
     if (input.text === "/fork") {
-      const piSessionId = this.resolveCompactTargetPiSessionId(input.metadata);
-      this.log(`/fork: forking session ${piSessionId ?? "<none>"}`);
+      const swimlaneId = this.resolveSwimlaneTarget(input.targetSwimlaneId, input.metadata);
+      this.log(`/fork: forking session ${swimlaneId ?? "<none>"}`);
       void (async () => {
         try {
-          if (!piSessionId) throw new Error("No pi session available to fork");
-          await this.forkStream(piSessionId);
+          if (!swimlaneId) throw new Error("No pi session available to fork");
+          await this.forkSwimlane(swimlaneId);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           this.log(`/fork failed: ${message}`);
@@ -420,16 +371,13 @@ export class ControlSurfaceRuntime {
       source: item.source,
       content: input.text,
       sender: "user",
-      streamId: target.streamId ?? undefined,
-      piSessionId: target.piSessionId,
+      swimlaneId: target.swimlaneId,
       metadata: input.metadata,
     });
 
-    item.streamId = target.streamId ?? undefined;
-    item.streamName = target.streamName ?? undefined;
     target.queue.enqueue(item);
     this.log(
-      `enqueued ${item.source} item ${item.id} → ${target.role}${target.streamId ? ` ws=${target.streamId}` : ""}`,
+      `enqueued ${item.source} item ${item.id} → ${target.type} swimlane=${target.swimlaneId}`,
     );
 
     return { ok: true, item };
@@ -448,40 +396,19 @@ export class ControlSurfaceRuntime {
       return { ok: true, filtered: true };
     }
 
-    const isOwnPiSession = this.sessionManager.getByPiSessionId(sessionId) !== undefined;
-
     if (normalized === "session-start") {
       const agentManaged = payload.agent_managed === true || payload.agent_managed === 1;
-      if (!agentManaged && !isOwnPiSession) {
-        return { ok: true, filtered: true };
-      }
+      if (!agentManaged) return { ok: true, filtered: true };
       const cwd = pickString(payload, ["cwd"]);
-      const piSessionIdValue = pickString(payload, [
-        "pi_session_id",
-        "piSessionId",
-        "FLITTERBOT_PI_SESSION_ID",
-      ]);
-      let streamIdValue = pickString(payload, ["stream_id", "streamId", "FLITTERBOT_STREAM_ID"]);
-      if (piSessionIdValue && !streamIdValue) {
-        streamIdValue =
-          this.sessionManager.getByPiSessionId(piSessionIdValue)?.streamId ??
-          this.blackboard.get<{ stream_id: string | null }>(
-            "SELECT stream_id FROM pi_sessions WHERE pi_session_id = ?",
-            piSessionIdValue,
-          )?.stream_id ??
-          undefined;
-      }
-      let terminateStartedSession = !piSessionIdValue;
-      if (streamIdValue) {
+      const swimlaneIdValue = pickString(payload, ["swimlane_id"]);
+      let terminateStartedSession = !swimlaneIdValue;
+      if (swimlaneIdValue) {
         try {
-          this.sessionManager.assertDownstreamSessionStartAdmission(
-            streamIdValue,
-            piSessionIdValue,
-          );
+          this.swimlaneManager.assertDownstreamSessionStartAdmission(swimlaneIdValue);
         } catch (error) {
           terminateStartedSession = true;
           this.log(
-            `hook session-start terminating for stream ${streamIdValue}: ${error instanceof Error ? error.message : String(error)}`,
+            `hook session-start terminating for swimlane ${swimlaneIdValue}: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
       }
@@ -509,13 +436,12 @@ export class ControlSurfaceRuntime {
           "todoistTaskId",
           "FLITTERBOT_TODOIST_TASK_ID",
         ]),
-        pi_session_id: piSessionIdValue,
-        stream_id: streamIdValue,
+        swimlane_id: swimlaneIdValue,
       });
-      if (piSessionIdValue) {
+      if (swimlaneIdValue) {
         this.wsHub.broadcast({
           type: "sessions_changed",
-          piSessionId: piSessionIdValue,
+          swimlaneId: swimlaneIdValue,
           reason: "registered",
         });
       }
@@ -523,11 +449,11 @@ export class ControlSurfaceRuntime {
         void (async () => {
           try {
             if (tmuxSession) await killTmuxSession(tmuxSession);
-            markSessionEnded(this.blackboard, sessionId, "stream_closing");
-            if (piSessionIdValue) {
+            markSessionEnded(this.blackboard, sessionId, "swimlane_closing");
+            if (swimlaneIdValue) {
               this.wsHub.broadcast({
                 type: "sessions_changed",
-                piSessionId: piSessionIdValue,
+                swimlaneId: swimlaneIdValue,
                 reason: "ended",
               });
             }
@@ -539,20 +465,16 @@ export class ControlSurfaceRuntime {
         })();
       }
     } else {
-      if (!isOwnPiSession) {
-        const known = getSessionById(this.blackboard, sessionId);
-        if (!known) {
-          return { ok: true, filtered: true };
-        }
-      }
+      const known = getSessionById(this.blackboard, sessionId);
+      if (!known) return { ok: true, filtered: true };
 
       if (normalized === "stop") {
         updateSessionStop(this.blackboard, sessionId);
         const stoppedSession = getSessionById(this.blackboard, sessionId);
-        if (stoppedSession?.piSessionId) {
+        if (stoppedSession?.swimlaneId) {
           this.wsHub.broadcast({
             type: "sessions_changed",
-            piSessionId: stoppedSession.piSessionId,
+            swimlaneId: stoppedSession.swimlaneId,
             reason: "stopped",
           });
         }
@@ -561,10 +483,10 @@ export class ControlSurfaceRuntime {
           pickString(payload, ["reason", "stop_reason", "session_end_reason"]) || "ended";
         const endingSession = getSessionById(this.blackboard, sessionId);
         markSessionEnded(this.blackboard, sessionId, reason);
-        if (endingSession?.piSessionId) {
+        if (endingSession?.swimlaneId) {
           this.wsHub.broadcast({
             type: "sessions_changed",
-            piSessionId: endingSession.piSessionId,
+            swimlaneId: endingSession.swimlaneId,
             reason: "ended",
           });
         }
@@ -583,55 +505,24 @@ export class ControlSurfaceRuntime {
       payload.lastAssistantText = lastAssistantText;
     }
 
-    const piSessionIdFromPayload = pickString(payload, [
-      "pi_session_id",
-      "piSessionId",
-      "FLITTERBOT_PI_SESSION_ID",
-    ]);
-    let targetQueue: ManagedPiSession | undefined;
-    let resolvedVia = "default";
-    if (piSessionIdFromPayload) {
-      targetQueue = this.sessionManager.getByPiSessionId(piSessionIdFromPayload);
-      if (targetQueue) resolvedVia = "payload";
-    }
-    const ccSession = !targetQueue ? getSessionById(this.blackboard, sessionId) : undefined;
+    const ccSession = getSessionById(this.blackboard, sessionId);
+    const targetQueue = ccSession?.swimlaneId
+      ? this.swimlaneManager.get(ccSession.swimlaneId)
+      : undefined;
     if (!targetQueue) {
-      if (ccSession?.piSessionId) {
-        targetQueue = this.sessionManager.getByPiSessionId(ccSession.piSessionId);
-        if (targetQueue) resolvedVia = "sessions-table";
-      }
-    }
-    if (!targetQueue) {
-      const ccCwd = ccSession?.cwd || pickString(payload, ["cwd"]);
-      if (ccCwd) {
-        const openStreams = listOpenStreams(this.blackboard);
-        const matchingStream = openStreams.find(
-          (ws) => ws.worktree_path && ccCwd.startsWith(ws.worktree_path),
-        );
-        if (matchingStream) {
-          targetQueue = this.sessionManager.getByStream(matchingStream.id);
-          if (targetQueue) resolvedVia = `cwd-match:${matchingStream.id}`;
-        }
-      }
-    }
-    if (!targetQueue) {
-      targetQueue = this.sessionManager.getDefault();
-    }
-    if (!targetQueue) {
-      this.log(`hook: no target session found for session_id=${sessionId}`);
-      return { ok: false };
+      this.log(`hook: no active parent swimlane found for session_id=${sessionId}`);
+      return { ok: true, filtered: true };
     }
 
-    const text = formatHookMessage(normalized, payload);
+    const metadata = { ...payload, event: normalized, swimlane_id: targetQueue.swimlaneId };
+    const text = formatHookMessage(normalized, metadata);
     const hookItem: QueueItem = {
       id: crypto.randomUUID(),
       source: "hook",
       sender: "system",
       text,
-      metadata: { event: normalized, ...payload },
+      metadata,
       receivedAt: new Date().toISOString(),
-      streamId: targetQueue.streamId ?? undefined,
-      streamName: targetQueue.streamName ?? undefined,
     };
 
     targetQueue.queue.assertAccepting();
@@ -640,9 +531,8 @@ export class ControlSurfaceRuntime {
         source: "hook",
         content: text,
         sender: "system",
-        streamId: targetQueue.streamId ?? undefined,
-        piSessionId: targetQueue.piSessionId,
-        metadata: { event: normalized, ...payload },
+        swimlaneId: targetQueue.swimlaneId,
+        metadata,
       });
       hookItem.serverMessageId = persisted.id;
     } catch (error) {
@@ -650,17 +540,15 @@ export class ControlSurfaceRuntime {
     }
 
     targetQueue.queue.enqueue(hookItem);
-    this.log(
-      `hook stop: session_id=${sessionId} → ${targetQueue.role}${targetQueue.streamId ? ` ws=${targetQueue.streamId}` : ""} (via ${resolvedVia})`,
-    );
+    this.log(`hook stop: session_id=${sessionId} → swimlane ${targetQueue.swimlaneId}`);
     return { ok: true };
   }
 
-  private toPiSessionModelInfo(modelInfo: {
+  private toSwimlaneModelInfo(modelInfo: {
     provider: string;
     id: string;
-    thinkingLevel?: PiSessionModelInfo["thinkingLevel"];
-  }): PiSessionModelInfo {
+    thinkingLevel?: SwimlaneModelInfo["thinkingLevel"];
+  }): SwimlaneModelInfo {
     return {
       id: resolveModelEntryId(this.config, modelInfo.provider, modelInfo.id),
       provider: modelInfo.provider,
@@ -669,43 +557,12 @@ export class ControlSurfaceRuntime {
     };
   }
 
-  private getPersistedPiSessionModels(
-    piSessionIds: Array<string | undefined>,
-  ): Map<string, PiSessionModelInfo> {
-    const ids = Array.from(new Set(piSessionIds.filter((id): id is string => Boolean(id))));
-    const models = new Map<string, PiSessionModelInfo>();
-    if (ids.length === 0) return models;
-
-    const rows = this.blackboard.all<{
-      pi_session_id: string;
-      model_provider: string | null;
-      model_id: string | null;
-      thinking_level: PiSessionModelInfo["thinkingLevel"] | null;
-    }>(
-      `SELECT pi_session_id, model_provider, model_id, thinking_level
-       FROM pi_sessions
-       WHERE pi_session_id IN (${ids.map(() => "?").join(", ")})`,
-      ...ids,
-    );
-
-    for (const row of rows) {
-      if (!row.model_provider || !row.model_id) continue;
-      models.set(row.pi_session_id, {
-        id: resolveModelEntryId(this.config, row.model_provider, row.model_id),
-        provider: row.model_provider,
-        modelId: row.model_id,
-        thinkingLevel: row.thinking_level ?? undefined,
-      });
-    }
-    return models;
-  }
-
-  requestPiSessionModelChange(
-    piSessionId: string,
+  requestSwimlaneModelChange(
+    swimlaneId: string,
     change: { modelId: string } | { thinkingLevel: ModelThinkingLevel },
   ): void {
-    const managed = this.sessionManager.getByPiSessionId(piSessionId);
-    if (!managed) throw new Error(`Pi session not found: ${piSessionId}`);
+    const managed = this.swimlaneManager.get(swimlaneId);
+    if (!managed) throw new Error(`Pi session not found: ${swimlaneId}`);
 
     const isModelChange = "modelId" in change;
     if (isModelChange) resolveModelEntry(this.config, change.modelId);
@@ -717,14 +574,14 @@ export class ControlSurfaceRuntime {
       } else if (managed.pendingThinkingRequest === request) {
         managed.pendingThinkingRequest = undefined;
       }
-      this.broadcastStatusChanged("pi_session");
+      this.broadcastStatusChanged("swimlane");
     };
     const reportError = (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      this.log(`${label.toLowerCase()} change failed for ${piSessionId}: ${message}`);
+      this.log(`${label.toLowerCase()} change failed for ${swimlaneId}: ${message}`);
       this.wsHub.broadcast({
         type: "error",
-        piSessionId,
+        swimlaneId,
         message: `${label} change failed: ${message}`,
       });
       clearPending();
@@ -736,23 +593,19 @@ export class ControlSurfaceRuntime {
       managed.queue.runAfterDrain(
         async () => {
           try {
-            if (this.sessionManager.getByPiSessionId(piSessionId) !== managed) {
+            if (this.swimlaneManager.get(swimlaneId) !== managed) {
               throw new Error("Pi session changed before model update");
             }
             if (managed.closeRequested) throw new Error("Pi session is closing");
-            const apply = (active: ManagedPiSession) =>
+            const apply = (active: ManagedSwimlane) =>
               isModelChange
-                ? this.setManagedPiSessionModel(active, change.modelId)
-                : this.setManagedPiSessionThinkingLevel(active, change.thinkingLevel);
-            if (managed.streamId) {
-              await this.sessionManager.withActiveStreamOperation(
-                { streamId: managed.streamId, expectedPiSessionId: piSessionId },
-                this.createStreamSessionTools(managed.streamId),
-                apply,
-              );
-            } else {
-              await apply(managed);
-            }
+                ? this.setManagedSwimlaneModel(active, change.modelId)
+                : this.setManagedSwimlaneThinkingLevel(active, change.thinkingLevel);
+            await this.swimlaneManager.withActiveOperation(
+              { swimlaneId },
+              this.createSwimlaneTools(swimlaneId),
+              apply,
+            );
             clearPending();
           } catch (error) {
             reportError(error);
@@ -760,39 +613,39 @@ export class ControlSurfaceRuntime {
         },
         () => reportError(new Error("Pi session closed before model update")),
       );
-      this.broadcastStatusChanged("pi_session");
+      this.broadcastStatusChanged("swimlane");
     } catch (error) {
       clearPending();
       throw error;
     }
   }
 
-  private async setManagedPiSessionModel(
-    managed: ManagedPiSession,
+  private async setManagedSwimlaneModel(
+    managed: ManagedSwimlane,
     modelId: string,
-  ): Promise<PiSessionModelInfo> {
-    const piSessionId = managed.piSessionId;
+  ): Promise<SwimlaneModelInfo> {
+    const swimlaneId = managed.swimlaneId;
     const session = managed.runtime?.session;
     if (!session) {
-      throw new Error(`Pi session is not active: ${piSessionId}`);
+      throw new Error(`Pi session is not active: ${swimlaneId}`);
     }
 
     const modelEntry = resolveModelEntry(this.config, modelId);
-    const isDefaultSession = this.sessionManager.getDefault()?.piSessionId === piSessionId;
+    const isDefaultSession = this.swimlaneManager.getDefault()?.swimlaneId === swimlaneId;
     if (
       managed.modelInfo.provider === modelEntry.provider &&
       managed.modelInfo.id === modelEntry.modelId
     ) {
       managed.modelInfo.entryId = modelEntry.id;
-      updatePiSessionModelMirror(
+      persistSwimlaneModel(
         this.blackboard,
-        managed.piSessionId,
+        managed.swimlaneId,
         managed.modelInfo.provider,
         managed.modelInfo.id,
         managed.modelInfo.thinkingLevel,
       );
-      if (isDefaultSession) this.persistDefaultModel(modelId);
-      return this.toPiSessionModelInfo(managed.modelInfo);
+      if (isDefaultSession) await this.persistDefaultModel(modelId);
+      return this.toSwimlaneModelInfo(managed.modelInfo);
     }
 
     const model = session.modelRuntime.getModel(modelEntry.provider, modelEntry.modelId);
@@ -806,7 +659,7 @@ export class ControlSurfaceRuntime {
     await session.setModel(model);
     const currentModel = session.model;
     if (!currentModel) {
-      throw new Error(`Pi session has no current model after switch: ${piSessionId}`);
+      throw new Error(`Pi session has no current model after switch: ${swimlaneId}`);
     }
 
     managed.modelInfo = {
@@ -815,27 +668,27 @@ export class ControlSurfaceRuntime {
       entryId: resolveModelEntryId(this.config, currentModel.provider, currentModel.id),
       thinkingLevel: session.thinkingLevel,
     };
-    updatePiSessionModelMirror(
+    persistSwimlaneModel(
       this.blackboard,
-      managed.piSessionId,
+      managed.swimlaneId,
       managed.modelInfo.provider,
       managed.modelInfo.id,
       managed.modelInfo.thinkingLevel,
     );
-    this.broadcastStatusChanged("pi_session");
+    this.broadcastStatusChanged("swimlane");
     this.log(
-      `pi-session model switched: ${managed.piSessionId} → ${managed.modelInfo.provider}/${managed.modelInfo.id}`,
+      `pi-session model switched: ${managed.swimlaneId} → ${managed.modelInfo.provider}/${managed.modelInfo.id}`,
     );
 
     if (isDefaultSession) {
       await this.persistDefaultModel(modelId);
-      return this.setManagedPiSessionThinkingLevel(
+      return this.setManagedSwimlaneThinkingLevel(
         managed,
         modelEntry.thinkingLevel ?? this.config.defaultThinkingLevel,
       );
     }
 
-    return this.toPiSessionModelInfo(managed.modelInfo);
+    return this.toSwimlaneModelInfo(managed.modelInfo);
   }
 
   private async persistDefaultModel(modelId: string): Promise<void> {
@@ -847,23 +700,21 @@ export class ControlSurfaceRuntime {
     this.log(`models: defaultModel set to ${modelId}`);
   }
 
-  private async setManagedPiSessionThinkingLevel(
-    managed: ManagedPiSession,
+  private async setManagedSwimlaneThinkingLevel(
+    managed: ManagedSwimlane,
     thinkingLevel: ModelThinkingLevel,
-  ): Promise<PiSessionModelInfo> {
-    const piSessionId = managed.piSessionId;
+  ): Promise<SwimlaneModelInfo> {
+    const swimlaneId = managed.swimlaneId;
     const session = managed.runtime?.session;
     if (!session) {
-      throw new Error(`Pi session is not active: ${piSessionId}`);
+      throw new Error(`Pi session is not active: ${swimlaneId}`);
     }
 
     session.setThinkingLevel(thinkingLevel);
     const currentThinkingLevel = session.thinkingLevel;
     const currentModel = session.model;
     if (!currentModel) {
-      throw new Error(
-        `Pi session has no current model after thinking-level switch: ${piSessionId}`,
-      );
+      throw new Error(`Pi session has no current model after thinking-level switch: ${swimlaneId}`);
     }
 
     managed.modelInfo = {
@@ -872,19 +723,19 @@ export class ControlSurfaceRuntime {
       entryId: resolveModelEntryId(this.config, currentModel.provider, currentModel.id),
       thinkingLevel: currentThinkingLevel,
     };
-    updatePiSessionModelMirror(
+    persistSwimlaneModel(
       this.blackboard,
-      managed.piSessionId,
+      managed.swimlaneId,
       managed.modelInfo.provider,
       managed.modelInfo.id,
       managed.modelInfo.thinkingLevel,
     );
-    this.broadcastStatusChanged("pi_session");
+    this.broadcastStatusChanged("swimlane");
     this.log(
-      `pi-session thinking level switched: ${managed.piSessionId} → ${managed.modelInfo.thinkingLevel}`,
+      `pi-session thinking level switched: ${managed.swimlaneId} → ${managed.modelInfo.thinkingLevel}`,
     );
 
-    if (this.sessionManager.getDefault()?.piSessionId === piSessionId) {
+    if (this.swimlaneManager.getDefault()?.swimlaneId === swimlaneId) {
       await updateConfiguration("runtime-config", (current) => ({
         ...current,
         defaultThinkingLevel: thinkingLevel,
@@ -893,178 +744,118 @@ export class ControlSurfaceRuntime {
       this.log(`models: defaultThinkingLevel set to ${thinkingLevel}`);
     }
 
-    return this.toPiSessionModelInfo(managed.modelInfo);
+    return this.toSwimlaneModelInfo(managed.modelInfo);
   }
 
   getStatus(): StatusResponse {
-    const def = this.sessionManager.getDefault();
-    const defSnapshot = def?.state.getSnapshot();
     const whatsapp = this.getWhatsAppStatusSnapshot();
-    const blackboardStatus = pingBlackboard(this.blackboard) ? "ok" : "error";
-
-    const orchestratorStatuses = this.sessionManager.listStreamSessions().map((o) => {
-      const snap = o.state.getSnapshot();
-      return {
-        piSessionId: o.piSessionId,
-        streamId: o.streamId!,
-        streamName: o.streamName,
-        messageCount: o.runtime?.session?.messages?.length ?? snap.messageCount,
-        busy: o.runtime?.session.isStreaming ?? false,
-        isCompacting: o.runtime?.session?.isCompacting ?? false,
-        pendingModelId: o.pendingModelRequest?.id,
-        pendingThinkingLevel: o.pendingThinkingRequest?.level,
-      };
-    });
-
-    const openStreams = listOpenStreams(this.blackboard).map((stream) => ({
-      stream,
-      piSession: getStreamPiSessionRow(this.blackboard, stream.id),
-    }));
-    const closedStreams = listClosedStreams(
-      this.blackboard,
-      CLOSED_STREAM_LOOKBACK_HOURS,
-      true,
-    ).map((stream) => ({
-      stream,
-      piSession: getStreamPiSessionRow(this.blackboard, stream.id),
-    }));
-    const persistedModelByPiSession = this.getPersistedPiSessionModels([
-      ...openStreams.map(({ piSession }) => piSession?.pi_session_id),
-      ...closedStreams.map(({ piSession }) => piSession?.pi_session_id),
-    ]);
-    const sessionCountByStream = new Map<string, number>();
+    const downstreamCounts = new Map<string, number>();
     for (const session of this.getSessionList()) {
-      if (session.streamId) {
-        sessionCountByStream.set(
-          session.streamId,
-          (sessionCountByStream.get(session.streamId) ?? 0) + 1,
+      if (session.swimlaneId) {
+        downstreamCounts.set(
+          session.swimlaneId,
+          (downstreamCounts.get(session.swimlaneId) ?? 0) + 1,
         );
       }
     }
+    const rows = [
+      ...listOpenSwimlanes(this.blackboard),
+      ...listRecentlyClosedSwimlanes(this.blackboard),
+    ];
 
     return {
       ok: true,
       pid: process.pid,
       uptime: Math.floor((Date.now() - this.startedAt) / 1000),
-      piAgent: {
-        default: defSnapshot
-          ? {
-              piSessionId: defSnapshot.piSessionId!,
-              sessionFile: defSnapshot.sessionFile ?? null,
-              messageCount: def!.runtime?.session?.messages?.length ?? defSnapshot.messageCount,
-              lastPromptAt: defSnapshot.lastPromptAt ?? null,
-              busy: def!.runtime?.session.isStreaming ?? false,
-              isCompacting: def!.runtime?.session?.isCompacting ?? false,
-              model: this.toPiSessionModelInfo(def!.modelInfo),
-              pendingModelId: def!.pendingModelRequest?.id,
-              pendingThinkingLevel: def!.pendingThinkingRequest?.level,
-            }
-          : null,
-        orchestrators: orchestratorStatuses,
-      },
+      defaultSwimlaneId: this.swimlaneManager.getDefault()?.swimlaneId ?? null,
       whatsapp: {
         status: whatsapp.status,
         pid: whatsapp.pid ?? null,
         managedByControlSurface: whatsapp.managedByControlSurface,
         requiresManualAuth: whatsapp.requiresManualAuth,
       },
-      blackboard: blackboardStatus,
-      streams: [
-        ...openStreams.map(({ stream: ws, piSession }) => {
-          const managed = this.sessionManager.getByStream(ws.id);
-          const piSessionId = piSession?.pi_session_id;
-          return {
-            id: ws.id,
-            name: ws.name,
-            type: ws.type,
-            status: "open" as const,
-            pinned: Boolean(ws.pinned),
-            repoPath: ws.repo_path ?? undefined,
-            worktreePath: ws.worktree_path ?? undefined,
-            piSessionId,
-            piSessionStatus: piSession?.status,
-            model: managed
-              ? this.toPiSessionModelInfo(managed.modelInfo)
-              : persistedModelByPiSession.get(piSessionId ?? ""),
-            sessionCount: sessionCountByStream.get(ws.id) ?? 0,
-            createdAt: ws.created_at,
-          };
-        }),
-        ...closedStreams.map(({ stream: ws, piSession }) => {
-          const piSessionId = piSession?.pi_session_id;
-          return {
-            id: ws.id,
-            name: ws.name,
-            type: ws.type,
-            status: "closed" as const,
-            pinned: Boolean(ws.pinned),
-            closedAt: ws.closed_at ?? undefined,
-            repoPath: ws.repo_path ?? undefined,
-            worktreePath: ws.worktree_path ?? undefined,
-            piSessionId,
-            piSessionStatus: piSession?.status,
-            model: persistedModelByPiSession.get(piSessionId ?? ""),
-            sessionCount: sessionCountByStream.get(ws.id) ?? 0,
-            createdAt: ws.created_at,
-          };
-        }),
-      ],
+      blackboard: pingBlackboard(this.blackboard) ? "ok" : "error",
+      swimlanes: rows.map((row) => {
+        const managed = this.swimlaneManager.get(row.id);
+        const snapshot = managed?.state.getSnapshot();
+        const model = managed
+          ? this.toSwimlaneModelInfo(managed.modelInfo)
+          : row.model_provider && row.model_id
+            ? {
+                id: resolveModelEntryId(this.config, row.model_provider, row.model_id),
+                provider: row.model_provider,
+                modelId: row.model_id,
+                thinkingLevel: (row.thinking_level ?? undefined) as ModelThinkingLevel | undefined,
+              }
+            : undefined;
+        return {
+          id: row.id,
+          name: row.name,
+          type: row.type,
+          status: row.status,
+          sessionFile: row.session_file,
+          messageCount: managed?.runtime?.session.messages.length ?? snapshot?.messageCount ?? 0,
+          lastPromptAt: row.last_prompt_at,
+          busy: managed?.runtime?.session.isStreaming ?? snapshot?.busy ?? false,
+          isCompacting: managed?.runtime?.session.isCompacting ?? false,
+          model,
+          pendingModelId: managed?.pendingModelRequest?.id,
+          pendingThinkingLevel: managed?.pendingThinkingRequest?.level,
+          cwd: row.cwd,
+          repoPath: row.repo_path,
+          worktreePath: row.worktree_path,
+          baseBranch: row.base_branch,
+          pinned: Boolean(row.pinned),
+          userId: row.user_id,
+          sortOrder: row.sort_order,
+          downstreamSessionCount: downstreamCounts.get(row.id) ?? 0,
+          createdAt: row.created_at,
+          closedAt: row.closed_at,
+          closeReason: row.close_reason,
+        };
+      }),
       shortcuts: this.config.shortcuts,
     };
   }
 
-  async setStreamPinned(
-    streamId: string,
+  async setSwimlanePinned(
+    swimlaneId: string,
     pinned: boolean,
-  ): Promise<{ ok: true; streamId: string; pinned: boolean }> {
-    return this.sessionManager.setStreamPinned(
-      {
-        streamId,
-        expectedPiSessionId: this.sessionManager.getExpectedPiSessionId(streamId),
-      },
-      pinned,
-    );
+  ): Promise<{ id: string; pinned: boolean }> {
+    const result = await this.swimlaneManager.setPinned({ swimlaneId }, pinned);
+    return { id: result.swimlaneId, pinned: result.pinned };
   }
 
-  setStreamName(streamId: string, name: string): { ok: true; streamId: string; name: string } {
+  renameSwimlane(swimlaneId: string, name: string): { id: string; name: string } {
     const trimmed = name.trim();
     if (!trimmed) {
       throw new Error("name must not be empty");
     }
-    const stream = setStreamName(this.blackboard, streamId, trimmed);
-    if (!stream) {
-      throw new Error(`Stream not found: ${streamId}`);
+    const swimlane = setSwimlaneName(this.blackboard, swimlaneId, trimmed);
+    if (!swimlane) {
+      throw new Error(`Swimlane not found: ${swimlaneId}`);
     }
     this.wsHub.broadcast({
-      type: "streams_changed",
+      type: "swimlanes_changed",
       reason: "renamed",
-      streamId,
-      streamName: stream.name,
+      swimlaneId,
+      swimlaneName: swimlane.name,
     });
-    return { ok: true, streamId, name: stream.name };
+    return { id: swimlaneId, name: swimlane.name };
   }
 
-  async closeSwimlaneNoop(
-    streamId: string,
-  ): Promise<{ ok: true; streamId: string; message: string }> {
-    const piSessionId = this.sessionManager.getExpectedPiSessionId(streamId);
-    if (!piSessionId) {
-      throw new Error(`No pi session found for stream ${streamId}`);
-    }
-    const result = await this.sessionManager.closeStreamSession(
-      { streamId, expectedPiSessionId: piSessionId },
-      async () => {
-        const prepared = await executeCloseSwimlane(
-          this.blackboard,
-          streamId,
-          "noop",
-          "closing: noop close from context menu",
-        );
-        if (!prepared.ok) throw new Error(prepared.message);
-        return prepared;
-      },
-    );
-    return { ok: true, streamId, message: result.message };
+  async closeSwimlane(swimlaneId: string): Promise<{ id: string }> {
+    await this.swimlaneManager.closeSwimlane({ swimlaneId }, async () => {
+      const prepared = await executeCloseSwimlane(
+        this.blackboard,
+        swimlaneId,
+        "noop",
+        "closing: noop close from context menu",
+      );
+      if (!prepared.ok) throw new Error(prepared.message);
+      return prepared;
+    });
+    return { id: swimlaneId };
   }
 
   getSessionList(): SessionListItem[] {
@@ -1129,10 +920,10 @@ export class ControlSurfaceRuntime {
   private static readonly DATETIME_INJECTION_INTERVAL_MS = 60 * 60 * 1000;
 
   private prepareDatetimeInjection(
-    piSessionId: string,
+    swimlaneId: string,
     text: string,
   ): { text: string; reportedAt?: string } {
-    const lastReportedAt = getLastDatetimeReportedAt(this.blackboard, piSessionId);
+    const lastReportedAt = getSwimlaneById(this.blackboard, swimlaneId)?.last_datetime_reported_at;
     const now = Date.now();
     const lastMs = lastReportedAt ? new Date(lastReportedAt).getTime() : 0;
     if (now - lastMs < ControlSurfaceRuntime.DATETIME_INJECTION_INTERVAL_MS) {
@@ -1145,69 +936,65 @@ export class ControlSurfaceRuntime {
     };
   }
 
-  private recordDatetimeInjection(piSessionId: string, reportedAt?: string): void {
+  private recordDatetimeInjection(swimlaneId: string, reportedAt?: string): void {
     if (!reportedAt) return;
     try {
-      touchDatetimeReportedAt(this.blackboard, piSessionId, reportedAt);
+      touchSwimlaneDatetime(this.blackboard, swimlaneId, reportedAt);
     } catch (error) {
       this.log(
-        `failed to persist datetime injection for ${piSessionId}: ${error instanceof Error ? error.message : String(error)}`,
+        `failed to persist datetime injection for ${swimlaneId}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }
 
-  private resolveTargetSession(
-    input: EnqueueInput,
-    _item: QueueItem,
-  ): ManagedPiSession | undefined {
+  private resolveTargetSession(input: EnqueueInput, _item: QueueItem): ManagedSwimlane | undefined {
     const meta = input.metadata;
 
-    const targetSessionId = meta?._targetSessionId as string | undefined;
-    if (targetSessionId) {
-      return this.sessionManager.getByPiSessionId(targetSessionId);
+    if (input.targetSwimlaneId) {
+      return this.swimlaneManager.get(input.targetSwimlaneId);
     }
 
     if (input.source === "cron") {
-      return this.sessionManager.getDefault();
+      return this.swimlaneManager.getDefault();
     }
 
-    const streamId = meta?.stream_id as string | undefined;
-    if (streamId && meta?.router_action === "matched") {
-      return this.sessionManager.getByStream(streamId);
+    const swimlaneId = meta?.swimlane_id as string | undefined;
+    if (swimlaneId && meta?.router_action === "matched") {
+      return this.swimlaneManager.get(swimlaneId);
     }
 
-    return this.sessionManager.getDefault();
+    return this.swimlaneManager.getDefault();
   }
 
   private async processQueueItem(
-    managed: ManagedPiSession,
+    managed: ManagedSwimlane,
     item: QueueItem,
     steered = false,
     onAccepted?: () => void,
   ): Promise<void> {
     if (steered) return this.steerQueueItem(managed, item);
 
-    await this.sessionReloads.get(managed.piSessionId);
-    if (!managed.runtime && managed.role !== "default" && managed.streamId) {
-      this.log(`activating dormant stream session for stream ${managed.streamId}`);
-      await this.sessionManager.activateStreamSession(
+    await this.sessionReloads.get(managed.swimlaneId);
+    if (!managed.runtime) {
+      this.log(`activating dormant swimlane ${managed.swimlaneId}`);
+      await this.swimlaneManager.activateSwimlane(
         managed,
-        this.createStreamSessionTools(managed.streamId),
+        this.createSwimlaneTools(managed.swimlaneId),
       );
     }
 
     const session = managed.runtime?.session;
     if (!session) throw new Error("pi session not initialized");
 
-    const piSessionId = session.sessionId;
+    const swimlaneId = session.sessionId;
     const datetimeInjection =
       item.source === "web" || item.source === "whatsapp"
-        ? this.prepareDatetimeInjection(piSessionId, item.text)
+        ? this.prepareDatetimeInjection(swimlaneId, item.text)
         : { text: item.text };
     const itemRemoteJid = extractRemoteJid(item.metadata);
 
     this.log(
-      `processing queue item ${item.id} source=${item.source} role=${managed.role}${managed.streamId ? ` ws=${managed.streamId}` : ""} text=${item.text.slice(0, 80)}...`,
+      `processing queue item ${item.id} source=${item.source} type=${managed.type} swimlane=${managed.swimlaneId} text=${item.text.slice(0, 80)}...`,
     );
 
     managed.pendingAssistantMessage = undefined;
@@ -1217,10 +1004,10 @@ export class ControlSurfaceRuntime {
       if (promptAccepted) return;
       promptAccepted = true;
       const promptAt = managed.state.notePrompt(session.messages.length);
-      touchPiPrompt(this.blackboard, piSessionId, promptAt);
-      this.broadcastStatusChanged("pi_session");
+      touchSwimlanePrompt(this.blackboard, swimlaneId, promptAt);
+      this.broadcastStatusChanged("swimlane");
       onAccepted?.();
-      this.recordDatetimeInjection(piSessionId, datetimeInjection.reportedAt);
+      this.recordDatetimeInjection(swimlaneId, datetimeInjection.reportedAt);
     };
 
     await this.deliverQueueItem(session, item, promptText, acceptPrompt);
@@ -1236,13 +1023,11 @@ export class ControlSurfaceRuntime {
 
       let persistedId: string | undefined;
       try {
-        const streamId = managed.streamId ?? (item.metadata?.stream_id as string) ?? undefined;
         const row = persistOutboundMessage(this.blackboard, {
           id: finalMessageId,
-          source: "stream_outbound",
+          source: "swimlane_outbound",
           content: finalText,
-          streamId,
-          piSessionId: managed.piSessionId,
+          swimlaneId: managed.swimlaneId,
         });
         persistedId = row.id;
       } catch (error) {
@@ -1252,17 +1037,18 @@ export class ControlSurfaceRuntime {
       }
 
       if (pendingSurface && persistedId) {
-        const surfacedPayload: StreamSurfacedWebSocketEvent = {
-          type: "stream_surfaced",
-          piSessionId: managed.piSessionId,
+        const surfacedPayload: SwimlaneSurfacedWebSocketEvent = {
+          type: "swimlane_surfaced",
           message: pendingSurface,
-          streamId: pendingSurface.streamId,
-          streamName: pendingSurface.streamName,
+          swimlaneId: managed.swimlaneId,
+          swimlaneName: pendingSurface.swimlaneName,
         };
         this.wsHub.broadcast(surfacedPayload);
       }
 
-      const surfaceText = managed.streamName ? `*[${managed.streamName}]* ${finalText}` : finalText;
+      const surfaceText = managed.swimlaneName
+        ? `*[${managed.swimlaneName}]* ${finalText}`
+        : finalText;
 
       const MAX_WHATSAPP_LENGTH = 60_000;
       const waText =
@@ -1271,9 +1057,9 @@ export class ControlSurfaceRuntime {
           : surfaceText;
 
       try {
-        const targetUserId = managed.streamId
-          ? whatsappUserIdFromStreamName(managed.streamName)
-          : metadataString(item.metadata, "whatsapp_user_id");
+        const targetUserId =
+          getSwimlaneById(this.blackboard, managed.swimlaneId)?.user_id ??
+          metadataString(item.metadata, "whatsapp_user_id");
         await this.sendWhatsAppCommand({
           command: "send",
           text: waText,
@@ -1288,7 +1074,7 @@ export class ControlSurfaceRuntime {
     }
   }
 
-  private async steerQueueItem(managed: ManagedPiSession, item: QueueItem): Promise<void> {
+  private async steerQueueItem(managed: ManagedSwimlane, item: QueueItem): Promise<void> {
     const session = managed.runtime?.session;
     if (!session?.isStreaming) throw new Error("pi session is not available for steering");
 
@@ -1351,116 +1137,85 @@ export class ControlSurfaceRuntime {
     );
   }
 
-  private async spawnStreamWithSession(opts: {
+  private announceSwimlaneCreation(managed: ManagedSwimlane): void {
+    try {
+      this.wsHub.broadcast({
+        type: "swimlanes_changed",
+        reason: "created",
+        swimlaneId: managed.swimlaneId,
+        swimlaneName: managed.swimlaneName,
+      });
+    } catch (error) {
+      this.log(`Failed to announce created swimlane ${managed.swimlaneId}: ${error}`);
+    }
+  }
+
+  private async createSwimlaneWithSession(opts: {
     name: string;
     cwd: string;
-    type?: StreamType;
-    streamUser?: string;
+    type?: SwimlaneType;
+    userId?: string;
     repoPath?: string;
     worktreePath?: string;
     baseBranch?: string;
-    resumeSessionFile?: string;
+    fork?: ForkSource;
   }): Promise<
-    | { ok: true; streamId: string; streamName: string; managed: ManagedPiSession }
-    | { ok: false; streamId: null; streamName: string; spawnError: Error }
+    | { ok: true; id: string; name: string; managed: ManagedSwimlane }
+    | { ok: false; id: null; name: string; spawnError: Error }
   > {
-    const { insertStream, enrichStream, deleteStream } = await import(
-      "./blackboard/query-streams.ts"
-    );
-
     if (!fs.existsSync(opts.cwd)) {
       throw new Error(`cwd path "${opts.cwd}" does not exist`);
     }
-
-    const ws = insertStream(this.blackboard, opts.name, opts.type ?? "work", opts.streamUser);
-    enrichStream(
-      this.blackboard,
-      ws.id,
-      opts.repoPath ?? opts.cwd,
-      opts.worktreePath,
-      opts.baseBranch,
-    );
-
     try {
-      const managed =
-        opts.type === "defaultStream"
-          ? await this.sessionManager.createDefaultStream(
-              ws.id,
-              ws.name,
-              opts.cwd,
-              this.createCustomTools("default", ws.id),
-            )
-          : await this.sessionManager.createOrchestrator(
-              ws.id,
-              ws.name,
-              opts.cwd,
-              this.createCustomTools("orchestrator", ws.id),
-              opts.resumeSessionFile,
-            );
-      this.wsHub.broadcast({
-        type: "streams_changed",
-        reason: "created",
-        streamId: ws.id,
-        streamName: ws.name,
+      const type = opts.type ?? "orchestrator";
+      const managed = await this.swimlaneManager.create(type, {
+        name: opts.name,
+        cwd: opts.cwd,
+        userId: opts.userId,
+        repoPath: opts.repoPath ?? opts.cwd,
+        worktreePath: opts.worktreePath,
+        baseBranch: opts.baseBranch,
+        fork: opts.fork,
+        customTools: (id) => this.createCustomTools(type, id),
       });
-      return { ok: true, streamId: ws.id, streamName: ws.name, managed };
+      this.announceSwimlaneCreation(managed);
+      return { ok: true, id: managed.swimlaneId, name: managed.swimlaneName, managed };
     } catch (error) {
       const spawnError = error instanceof Error ? error : new Error(String(error));
-      try {
-        deleteStream(this.blackboard, ws.id);
-        this.log(
-          `${opts.type ?? "work"} stream session spawn failed for "${ws.name}" (${ws.id}); rolled back stream row: ${spawnError.message}`,
-        );
-      } catch (cleanupError) {
-        throw new AggregateError(
-          [spawnError, cleanupError],
-          `${opts.type ?? "work"} stream session spawn failed and rollback failed for "${ws.name}" (${ws.id})`,
-        );
-      }
-      return { ok: false, streamId: null, streamName: ws.name, spawnError };
+      return { ok: false, id: null, name: opts.name, spawnError };
     }
   }
 
   async createSwimlaneProgrammatic(input?: CreateSwimlaneRequest): Promise<{
-    ok: true;
-    streamId: string;
-    streamName: string;
-    piSessionId: string;
+    id: string;
+    name: string;
     warning?: string;
   }> {
-    const { getStreamByName } = await import("./blackboard/query-streams.ts");
-
     let name = input?.name ?? "";
     if (!name) {
       for (let i = 0; i < 5; i++) {
-        const candidate = `scratch-${crypto.randomUUID().slice(0, 6)}`;
-        if (!getStreamByName(this.blackboard, candidate)) {
+        const candidate = `scratch-${crypto.randomBytes(3).toString("hex")}`;
+        if (!getSwimlaneByName(this.blackboard, candidate)) {
           name = candidate;
           break;
         }
       }
-      if (!name) throw new Error("Failed to generate unique stream name");
+      if (!name) throw new Error("Failed to generate unique swimlane name");
     }
 
     const effectiveCwd = input?.cwd ?? this.config.projectsDir;
     this.log(`programmatic swimlane create requested name="${name}" cwd=${effectiveCwd}`);
 
-    const source = input?.sourcePiSessionId
-      ? this.blackboard.get<{ stream_user: string | null }>(
-          `SELECT COALESCE(pi_sessions.session_user, streams.stream_user) AS stream_user
-           FROM pi_sessions
-           LEFT JOIN streams ON streams.id = pi_sessions.stream_id
-           WHERE pi_sessions.pi_session_id = ?`,
-          input.sourcePiSessionId,
-        )
+    const source = input?.sourceSwimlaneId
+      ? getSwimlaneById(this.blackboard, input.sourceSwimlaneId)
       : undefined;
-    if (input?.sourcePiSessionId && !source) throw new Error("Source Pi session not found");
-    const streamUser = source?.stream_user ?? (await loadWhatsAppConfig()).defaultUser ?? undefined;
+    if (input?.sourceSwimlaneId && !source) throw new Error("Source swimlane not found");
+    const userId = source?.user_id ?? (await loadWhatsAppConfig()).defaultUser ?? undefined;
 
-    const result = await this.spawnStreamWithSession({
+    const result = await this.createSwimlaneWithSession({
       name,
       cwd: effectiveCwd,
-      streamUser,
+      userId,
     });
     if (!result.ok) throw result.spawnError;
 
@@ -1468,20 +1223,20 @@ export class ControlSurfaceRuntime {
     if (input?.message) {
       try {
         result.managed.queue.enqueue({
-          id: `ws-init-${result.streamId}`,
-          text: this.sessionManager.buildStreamPrompt(
+          id: `swimlane-init-${result.id}`,
+          text: this.swimlaneManager.buildSwimlanePrompt(
             input.message,
-            result.streamName,
-            result.streamId,
+            result.name,
+            result.id,
             undefined,
             resolveTmuxBootstrapMessage(this.config.tmuxEnabled, this.config.tmuxBootstrapMessage),
           ),
           source: "web",
           sender: "system",
           metadata: {
-            stream_id: result.streamId,
-            stream_name: result.streamName,
-            ...(streamUser ? { whatsapp_user_id: streamUser } : {}),
+            swimlane_id: result.id,
+            swimlane_name: result.name,
+            ...(userId ? { whatsapp_user_id: userId } : {}),
           },
           receivedAt: new Date().toISOString(),
         });
@@ -1491,45 +1246,40 @@ export class ControlSurfaceRuntime {
       }
     }
 
-    this.log(`programmatic swimlane created "${result.streamName}" (${result.streamId})`);
+    this.log(`programmatic swimlane created "${result.name}" (${result.id})`);
     return {
-      ok: true,
-      streamId: result.streamId,
-      streamName: result.streamName,
-      piSessionId: result.managed.piSessionId,
+      id: result.id,
+      name: result.name,
       ...(warning ? { warning } : {}),
     };
   }
 
-  async setStreamCwd(
-    streamId: string,
-    cwdInput: string,
-  ): Promise<{ ok: true; streamId: string; cwd: string; piSessionId: string }> {
-    const cwd = this.resolveStreamCwdInput(cwdInput);
+  async setSwimlaneCwd(swimlaneId: string, cwdInput: string): Promise<{ id: string; cwd: string }> {
+    const cwd = this.resolveSwimlaneCwdInput(cwdInput);
     const stat = fs.statSync(cwd, { throwIfNoEntry: false });
     if (!stat?.isDirectory())
       throw new Error(`cwd path "${cwd}" does not exist or is not a directory`);
 
-    const ws = getStreamById(this.blackboard, streamId);
-    if (!ws) throw new Error("Stream not found");
-    if (ws.status !== "open") throw new Error("Stream is not open");
+    const swimlane = getSwimlaneById(this.blackboard, swimlaneId);
+    if (!swimlane) throw new Error("Swimlane not found");
+    if (swimlane.status === "closed") throw new Error("Swimlane is closed");
 
-    const managed = this.sessionManager.getByStream(streamId);
-    if (!managed) throw new Error("No orchestrator session for stream");
+    const managed = this.swimlaneManager.get(swimlaneId);
+    if (!managed) throw new Error("No managed runtime for swimlane");
     if (managed.state.getSnapshot().busy)
       throw new Error("Cannot switch cwd while session is busy");
-    if (managed.role !== "orchestrator")
-      throw new Error("cwd switch is only supported for work streams");
-    const switched = await this.sessionManager.switchStreamCwd(
-      streamId,
+    if (managed.type !== "orchestrator")
+      throw new Error("cwd switch is only supported for orchestrator swimlanes");
+    await this.swimlaneManager.switchSwimlaneCwd(
+      swimlaneId,
       cwd,
-      this.createCustomTools("orchestrator", streamId),
+      this.createCustomTools("orchestrator", swimlaneId),
     );
-    this.log(`stream cwd switched "${ws.name}" (${streamId}) → ${cwd}`);
-    return { ok: true, streamId, cwd, piSessionId: switched.piSessionId };
+    this.log(`swimlane cwd switched "${swimlane.name}" (${swimlaneId}) → ${cwd}`);
+    return { id: swimlaneId, cwd };
   }
 
-  private resolveStreamCwdInput(input: string): string {
+  private resolveSwimlaneCwdInput(input: string): string {
     const raw = input.trim().replace(/^@/, "");
     if (!raw) return path.resolve(this.config.projectsDir);
     const expanded = raw.startsWith("~")
@@ -1544,86 +1294,74 @@ export class ControlSurfaceRuntime {
     return expanded;
   }
 
-  async reopenStream(streamId: string): Promise<{ ok: boolean; streamId: string }> {
-    const ws = getStreamById(this.blackboard, streamId);
-    if (!ws) throw new Error("Stream not found");
+  async reopenSwimlane(swimlaneId: string): Promise<{ id: string }> {
+    const swimlane = getSwimlaneById(this.blackboard, swimlaneId);
+    if (!swimlane) throw new Error("Swimlane not found");
 
-    await this.sessionManager.reopenStreamSession({
-      streamId,
-      expectedPiSessionId: this.sessionManager.getExpectedPiSessionId(streamId),
-    });
+    await this.swimlaneManager.reopenSwimlane({ swimlaneId });
 
-    if (shouldReconcileWorktreeOnRecovery(ws.status)) {
-      const reconciled = clearWorktreePathIfStale(this.blackboard, ws);
+    if (shouldReconcileWorktreeOnRecovery(swimlane.status)) {
+      const reconciled = clearWorktreePathIfStale(this.blackboard, swimlane);
       if (reconciled.cleared) {
         this.log(
-          `cleared stale worktree_path for reopened stream "${ws.name}" (${streamId}): ${reconciled.previousPath} (${reconciled.reason})`,
+          `cleared stale worktree_path for reopened swimlane "${swimlane.name}" (${swimlaneId}): ${reconciled.previousPath} (${reconciled.reason})`,
         );
       }
     }
 
-    const reopenReason =
-      ws.status === "closed" ? "reopened closed stream" : "recovered dead pi-session for stream";
-    this.log(`${reopenReason} "${ws.name}" (${streamId})`);
-    return { ok: true, streamId };
+    this.log(
+      `${swimlane.status === "closed" ? "reopened" : "recovered"} swimlane "${swimlane.name}" (${swimlaneId})`,
+    );
+    return { id: swimlaneId };
   }
 
   private async reloadIdleSessions(): Promise<void> {
-    const defaultSession = this.sessionManager.getDefault();
-    const sessions = [
-      ...(defaultSession ? [defaultSession] : []),
-      ...this.sessionManager.listStreamSessions(),
-    ];
+    const sessions = this.swimlaneManager.list();
     let reloaded = 0;
     let skipped = 0;
     let failed = 0;
 
     for (const managed of sessions) {
-      const piSessionId = managed.piSessionId;
+      const swimlaneId = managed.swimlaneId;
       const session = managed.runtime?.session;
-      const label = managed.streamName ?? managed.role;
+      const label = managed.swimlaneName ?? managed.type;
       if (
         !session ||
-        this.sessionReloads.has(piSessionId) ||
+        this.sessionReloads.has(swimlaneId) ||
         managed.queue.isBusy() ||
         session.isStreaming ||
         session.isCompacting
       ) {
         skipped++;
-        this.log(`/reload: skipped busy or dormant session ${managed.piSessionId} (${label})`);
+        this.log(`/reload: skipped busy or dormant session ${managed.swimlaneId} (${label})`);
         continue;
       }
 
-      const reload = managed.streamId
-        ? this.sessionManager.withStreamOperation(
-            { streamId: managed.streamId, expectedPiSessionId: piSessionId },
-            async () => {
-              const current = this.sessionManager.getByStream(managed.streamId!);
-              if (current !== managed || !current.runtime) {
-                throw new Error("Stream session changed before reload");
-              }
-              if (!current.queue.pause()) throw new Error("Pi session is busy");
-              try {
-                await current.runtime.session.reload();
-              } finally {
-                current.queue.resume();
-              }
-            },
-          )
-        : session.reload();
+      const reload = this.swimlaneManager.withOperation({ swimlaneId }, async () => {
+        const current = this.swimlaneManager.get(swimlaneId);
+        if (current !== managed || !current.runtime) {
+          throw new Error("Swimlane runtime changed before reload");
+        }
+        if (!current.queue.pause()) throw new Error("Swimlane is busy");
+        try {
+          await current.runtime.session.reload();
+        } finally {
+          current.queue.resume();
+        }
+      });
       const gate = reload.catch(() => {});
-      this.sessionReloads.set(piSessionId, gate);
+      this.sessionReloads.set(swimlaneId, gate);
       try {
         await reload;
         reloaded++;
       } catch (error) {
         failed++;
         this.log(
-          `/reload: session ${piSessionId} (${label}) failed: ${error instanceof Error ? error.message : String(error)}`,
+          `/reload: session ${swimlaneId} (${label}) failed: ${error instanceof Error ? error.message : String(error)}`,
         );
       } finally {
-        if (this.sessionReloads.get(piSessionId) === gate) {
-          this.sessionReloads.delete(piSessionId);
+        if (this.sessionReloads.get(swimlaneId) === gate) {
+          this.sessionReloads.delete(swimlaneId);
         }
       }
     }
@@ -1632,58 +1370,53 @@ export class ControlSurfaceRuntime {
     if (reloaded > 0) this.wsHub.broadcast({ type: "resources_reloaded" });
   }
 
-  private resolveCompactTargetPiSessionId(
+  private resolveSwimlaneTarget(
+    targetSwimlaneId: string | undefined,
     metadata: MessageMetadata | undefined,
   ): string | undefined {
-    if (typeof metadata?._targetSessionId === "string" && metadata._targetSessionId.trim()) {
-      return metadata._targetSessionId;
+    if (targetSwimlaneId?.trim()) return targetSwimlaneId;
+    if (typeof metadata?.swimlane_id === "string" && metadata.swimlane_id.trim()) {
+      return this.swimlaneManager.get(metadata.swimlane_id)?.swimlaneId;
     }
-    if (typeof metadata?.stream_id === "string" && metadata.stream_id.trim()) {
-      return this.sessionManager.getByStream(metadata.stream_id)?.piSessionId;
-    }
-    return this.sessionManager.getDefault()?.piSessionId;
+    return this.swimlaneManager.getDefault()?.swimlaneId;
   }
 
-  async compactPiSession(
-    piSessionId: string,
+  async compactSwimlane(
+    swimlaneId: string,
     customInstructions?: string,
   ): Promise<{
-    ok: true;
-    piSessionId: string;
+    id: string;
     messageCount: number;
     summary: string;
     firstKeptEntryId: string;
     tokensBefore: number;
   }> {
-    const managed = this.sessionManager.getByPiSessionId(piSessionId);
-    if (!managed) throw new Error("Pi session not found");
-    if (managed.streamId) {
-      return this.sessionManager.withActiveStreamOperation(
-        { streamId: managed.streamId, expectedPiSessionId: piSessionId },
-        this.createStreamSessionTools(managed.streamId),
-        (active) => this.compactClaimedPiSession(active, active.piSessionId, customInstructions),
-      );
-    }
-    return this.compactClaimedPiSession(managed, piSessionId, customInstructions);
+    const managed = this.swimlaneManager.get(swimlaneId);
+    if (!managed) throw new Error("Swimlane not found");
+    return this.swimlaneManager.withActiveOperation(
+      { swimlaneId },
+      this.createSwimlaneTools(swimlaneId),
+      (active) => this.compactClaimedPiSession(active, swimlaneId, customInstructions),
+    );
   }
 
   private async compactClaimedPiSession(
-    managed: ManagedPiSession,
-    piSessionId: string,
+    managed: ManagedSwimlane,
+    swimlaneId: string,
     customInstructions?: string,
   ) {
     if (this.compactionClaims.has(managed)) throw new Error("Pi session is already compacting");
     this.compactionClaims.add(managed);
     try {
-      return await this.compactManagedPiSession(managed, piSessionId, customInstructions);
+      return await this.compactManagedPiSession(managed, swimlaneId, customInstructions);
     } finally {
       this.compactionClaims.delete(managed);
     }
   }
 
   private async compactManagedPiSession(
-    managed: ManagedPiSession,
-    piSessionId: string,
+    managed: ManagedSwimlane,
+    swimlaneId: string,
     customInstructions?: string,
   ) {
     if (!managed.queue.pause()) throw new Error("Pi session is busy");
@@ -1699,11 +1432,10 @@ export class ControlSurfaceRuntime {
       managed.state.noteEvent(newCount);
 
       this.log(
-        `compacted pi session ${piSessionId} at entry ${result.firstKeptEntryId} (${result.tokensBefore} tokens before; messages now ${newCount})`,
+        `compacted pi session ${swimlaneId} at entry ${result.firstKeptEntryId} (${result.tokensBefore} tokens before; messages now ${newCount})`,
       );
       return {
-        ok: true as const,
-        piSessionId,
+        id: swimlaneId,
         messageCount: newCount,
         summary: result.summary,
         firstKeptEntryId: result.firstKeptEntryId,
@@ -1714,27 +1446,24 @@ export class ControlSurfaceRuntime {
     }
   }
 
-  async pruneStreamHistory(
-    piSessionId: string,
+  async pruneSwimlaneHistory(
+    swimlaneId: string,
     entryId: string,
-  ): Promise<{ ok: true; piSessionId: string; messageCount: number }> {
-    const managed = this.sessionManager.getByPiSessionId(piSessionId);
-    if (!managed) throw new Error("Pi session not found");
-    if (managed.streamId) {
-      return this.sessionManager.withActiveStreamOperation(
-        { streamId: managed.streamId, expectedPiSessionId: piSessionId },
-        this.createStreamSessionTools(managed.streamId),
-        (active) => this.pruneManagedStreamHistory(active, active.piSessionId, entryId),
-      );
-    }
-    return this.pruneManagedStreamHistory(managed, piSessionId, entryId);
+  ): Promise<{ id: string; messageCount: number }> {
+    const managed = this.swimlaneManager.get(swimlaneId);
+    if (!managed) throw new Error("Swimlane not found");
+    return this.swimlaneManager.withActiveOperation(
+      { swimlaneId },
+      this.createSwimlaneTools(swimlaneId),
+      (active) => this.pruneManagedSwimlaneHistory(active, swimlaneId, entryId),
+    );
   }
 
-  private async pruneManagedStreamHistory(
-    managed: ManagedPiSession,
-    piSessionId: string,
+  private async pruneManagedSwimlaneHistory(
+    managed: ManagedSwimlane,
+    swimlaneId: string,
     entryId: string,
-  ): Promise<{ ok: true; piSessionId: string; messageCount: number }> {
+  ): Promise<{ id: string; messageCount: number }> {
     if (!managed.queue.pause()) throw new Error("Pi session is busy");
     try {
       const session = managed.runtime?.session;
@@ -1762,215 +1491,125 @@ export class ControlSurfaceRuntime {
 
       this.wsHub.broadcastHistoryCommit({
         type: "history_rewritten",
-        piSessionId,
+        swimlaneId,
         reason: "prune",
       });
 
       this.log(
-        `pruned history for pi session ${piSessionId} at entry ${entryId} (messages now ${newCount})`,
+        `pruned history for pi session ${swimlaneId} at entry ${entryId} (messages now ${newCount})`,
       );
-      return { ok: true, piSessionId, messageCount: newCount };
+      return { id: swimlaneId, messageCount: newCount };
     } finally {
       managed.queue.resume();
     }
   }
 
-  async forkStream(
-    sourcePiSessionId: string,
+  async forkSwimlane(
+    sourceSwimlaneId: string,
     entryId?: string,
-  ): Promise<{ ok: true; streamId: string; streamName: string; piSessionId: string }> {
-    const managed = this.sessionManager.getByPiSessionId(sourcePiSessionId);
-    if (!managed) throw new Error("Pi session not found");
-    if (managed.streamId) {
-      return this.sessionManager.withStreamOperation(
-        { streamId: managed.streamId, expectedPiSessionId: sourcePiSessionId },
-        () => this.forkManagedStream(managed, sourcePiSessionId, entryId),
-      );
-    }
-    return this.forkManagedStream(managed, sourcePiSessionId, entryId);
-  }
-
-  private async forkManagedStream(
-    managed: ManagedPiSession,
-    sourcePiSessionId: string,
-    entryId?: string,
-  ): Promise<{ ok: true; streamId: string; streamName: string; piSessionId: string }> {
-    if (!managed.queue.pause()) throw new Error("Pi session is busy");
-    try {
-      return await this.forkManagedStreamWhilePaused(managed, sourcePiSessionId, entryId);
-    } finally {
-      managed.queue.resume();
-    }
-  }
-
-  private async forkManagedStreamWhilePaused(
-    managed: ManagedPiSession,
-    sourcePiSessionId: string,
-    entryId?: string,
-  ): Promise<{ ok: true; streamId: string; streamName: string; piSessionId: string }> {
-    const sourceStream = managed.streamId ? getStreamById(this.blackboard, managed.streamId) : null;
-    const row = this.blackboard.get<{ session_file: string | null; cwd: string | null }>(
-      "SELECT session_file, cwd FROM pi_sessions WHERE pi_session_id = ?",
-      sourcePiSessionId,
-    );
-    const sourceFile = managed.state.getSnapshot().sessionFile ?? row?.session_file ?? undefined;
-    if (!sourceFile || !fs.existsSync(sourceFile)) {
-      throw new Error("Source session file not found");
-    }
-    const sourceHeaderPiSessionId = readPiSessionHeaderId(sourceFile);
-    if (sourceHeaderPiSessionId !== sourcePiSessionId) {
-      throw new Error(
-        `Source session file identity mismatch: expected ${sourcePiSessionId}, found ${sourceHeaderPiSessionId}`,
-      );
-    }
-
-    const forkManager = SessionManager.open(sourceFile, this.config.controlSurfaceSessionsDir);
-    let leafId: string | null;
-    if (entryId) {
-      const target = forkManager.getEntry(entryId);
-      if (!target) throw new Error(`Session entry ${entryId} not found`);
-      if (target.type !== "message" || target.message.role !== "user") {
-        throw new Error(`Entry ${entryId} is not a user message (type=${target.type})`);
+  ): Promise<{ id: string; name: string }> {
+    return this.swimlaneManager.withOperation({ swimlaneId: sourceSwimlaneId }, async () => {
+      const managed = this.swimlaneManager.get(sourceSwimlaneId);
+      if (!managed) throw new Error("Swimlane not found");
+      if (!managed.queue.pause()) throw new Error("Pi session is busy");
+      try {
+        return await this.forkManagedSwimlaneWhilePaused(managed, entryId);
+      } finally {
+        managed.queue.resume();
       }
-      leafId = target.parentId;
-    } else {
-      leafId = forkManager.getLeafId();
-    }
-    if (!leafId) throw new Error("Nothing to fork before the target message");
+    });
+  }
 
-    const forkedFile = forkManager.createBranchedSession(leafId);
-    if (!forkedFile) throw new Error("Failed to create forked session");
-    if (!fs.existsSync(forkedFile)) {
-      throw new Error("Nothing to fork: the selected branch has no completed turns yet");
+  private async forkManagedSwimlaneWhilePaused(
+    managed: ManagedSwimlane,
+    entryId?: string,
+  ): Promise<{ id: string; name: string }> {
+    const sourceSwimlaneId = managed.swimlaneId;
+    const sourceSwimlane = getSwimlaneById(this.blackboard, sourceSwimlaneId);
+    if (!sourceSwimlane || sourceSwimlane.status === "closed")
+      throw new Error("Source swimlane not found");
+    const sourceFile = sourceSwimlane.session_file;
+    if (!sourceFile || sourceFile !== managed.state.getSnapshot().sessionFile) {
+      throw new Error("Source session file is missing or changed");
     }
-
-    const baseName = stripStreamNamePrefix(
-      sourceStream?.name ?? managed.streamName ?? "flitterbot",
-    );
-    const cwd = row?.cwd ?? sourceStream?.repo_path ?? this.config.projectsDir;
-    const result = await this.spawnStreamWithSession({
+    const baseName = stripSwimlaneNamePrefix(sourceSwimlane.name);
+    const cwd = sourceSwimlane.cwd;
+    const result = await this.createSwimlaneWithSession({
       name: baseName,
       cwd,
-      repoPath: sourceStream?.repo_path ?? cwd,
-      ...(sourceStream?.worktree_path ? { worktreePath: sourceStream.worktree_path } : {}),
-      ...(sourceStream?.base_branch ? { baseBranch: sourceStream.base_branch } : {}),
-      resumeSessionFile: forkedFile,
+      repoPath: sourceSwimlane.repo_path ?? cwd,
+      ...(sourceSwimlane.worktree_path ? { worktreePath: sourceSwimlane.worktree_path } : {}),
+      ...(sourceSwimlane.base_branch ? { baseBranch: sourceSwimlane.base_branch } : {}),
+      userId: sourceSwimlane.user_id ?? undefined,
+      fork: { file: sourceFile, id: sourceSwimlaneId, entryId },
     });
     if (!result.ok) throw result.spawnError;
 
-    this.log(
-      `forked session "${sourceStream?.name ?? managed.streamId ?? "default"}" \u2192 "${result.streamName}" (${result.streamId})`,
-    );
-    return {
-      ok: true,
-      streamId: result.streamId,
-      streamName: result.streamName,
-      piSessionId: result.managed.piSessionId,
-    };
+    this.log(`forked swimlane "${sourceSwimlane.name}" \u2192 "${result.name}" (${result.id})`);
+    return { id: result.id, name: result.name };
   }
 
-  private async ensureWhatsAppUserDefaultStreams(): Promise<void> {
+  private async ensureWhatsAppUserDefaultSwimlanes(): Promise<void> {
     if (!this.whatsappEnabled) return;
 
     const config = await loadWhatsAppConfig();
     for (const userId of Object.keys(config.users)) {
       if (config.defaultUser === userId) continue;
 
-      const streamName = `flitterbot: ${userId}`;
-      let stream = getStreamByName(this.blackboard, streamName);
-
-      if (stream && stream.type !== "defaultStream") {
-        stream = setStreamType(this.blackboard, stream.id, "defaultStream") ?? stream;
+      let swimlane = getLatestDefaultSwimlane(this.blackboard, userId);
+      if (swimlane?.status === "closed") {
+        await this.reopenSwimlane(swimlane.id);
+        swimlane = getSwimlaneById(this.blackboard, swimlane.id);
       }
-
-      if (stream?.status === "closed") {
-        await this.reopenStream(stream.id);
-        stream = getStreamById(this.blackboard, stream.id);
-        if (stream)
-          this.log(`reopened WhatsApp default stream for user "${userId}" (${stream.id})`);
-      }
-
-      if (!stream) {
-        const created = await this.createWhatsAppDefaultStream(streamName, userId);
-        this.log(`created WhatsApp default stream for user "${userId}" (${created.streamId})`);
+      if (!swimlane) {
+        const created = await this.createWhatsAppDefaultSwimlane(`flitterbot: ${userId}`, userId);
+        this.log(`created WhatsApp default swimlane for user "${userId}" (${created.id})`);
         continue;
       }
-
-      if (!stream.stream_user) {
-        this.blackboard
-          .prepare("UPDATE streams SET stream_user = ? WHERE id = ?")
-          .run(userId, stream.id);
-      }
-
-      let managed = this.sessionManager.getByStream(stream.id);
-      if (!managed) {
-        const latestPiSession = getStreamPiSessionRow(this.blackboard, stream.id);
-        if (latestPiSession && isTerminalStreamPiSession(latestPiSession)) {
-          await this.reopenStream(stream.id);
-          managed = this.sessionManager.getByStream(stream.id);
-          this.log(`recovered WhatsApp default stream for user "${userId}" (${stream.id})`);
-        }
-      }
-      if (managed) continue;
-
-      this.log(`creating missing WhatsApp default stream session for user "${userId}"`);
-      await this.sessionManager.createDefaultStream(
-        stream.id,
-        stream.name,
-        stream.repo_path ?? this.config.projectsDir,
-        this.createCustomTools("default", stream.id),
-      );
+      if (!this.swimlaneManager.get(swimlane.id)) this.swimlaneManager.rehydrateSwimlane(swimlane);
     }
   }
 
-  private async createWhatsAppDefaultStream(
-    streamName: string,
-    streamUser: string,
-  ): Promise<{ streamId: string; streamName: string; piSessionId: string }> {
-    const spawn = await this.spawnStreamWithSession({
-      name: streamName,
+  private async createWhatsAppDefaultSwimlane(
+    swimlaneName: string,
+    userId: string,
+  ): Promise<{ id: string; name: string }> {
+    const spawn = await this.createSwimlaneWithSession({
+      name: swimlaneName,
       cwd: this.config.projectsDir,
-      type: "defaultStream",
-      streamUser,
+      type: "default",
+      userId,
     });
     if (!spawn.ok) throw spawn.spawnError;
-    this.enqueueDefaultStreamFirstMessage(spawn.managed);
-    return {
-      streamId: spawn.streamId,
-      streamName: spawn.streamName,
-      piSessionId: spawn.managed.piSessionId,
-    };
+    this.enqueueDefaultSwimlaneFirstMessage(spawn.managed);
+    return { id: spawn.id, name: spawn.name };
   }
 
-  private enqueueDefaultStreamFirstMessage(managed: ManagedPiSession): void {
+  private enqueueDefaultSwimlaneFirstMessage(managed: ManagedSwimlane): void {
     const text = this.config.defaultAgentFirstMessage.trim();
-    if (!text || !managed.streamId) return;
+    if (!text || !managed.swimlaneId) return;
     managed.queue.enqueue({
-      id: `default-stream-init-${managed.streamId}`,
+      id: `default-swimlane-init-${managed.swimlaneId}`,
       text,
       source: "init",
       sender: "system",
       metadata: {
-        stream_id: managed.streamId,
-        stream_name: managed.streamName ?? undefined,
-        via: "defaultStream",
+        swimlane_id: managed.swimlaneId,
+        swimlane_name: managed.swimlaneName ?? undefined,
+        via: "default-swimlane",
       },
       receivedAt: new Date().toISOString(),
     });
   }
 
-  private createStreamSessionTools(streamId: string): FlitterbotTool[] {
-    const stream = getStreamById(this.blackboard, streamId);
-    return this.createCustomTools(
-      stream?.type === "defaultStream" ? "default" : "orchestrator",
-      streamId,
-    );
+  private createSwimlaneTools(swimlaneId: string): FlitterbotTool[] {
+    const swimlane = getSwimlaneById(this.blackboard, swimlaneId);
+    return this.createCustomTools(swimlane?.type ?? "orchestrator", swimlaneId);
   }
 
-  private persistStreamWhatsAppOwner(
-    streamId: string,
-    streamName: string,
-    piSessionId: string | undefined,
+  private persistSwimlaneWhatsAppOwner(
+    swimlaneId: string,
+    swimlaneName: string,
     remoteJid: string,
     content = "WhatsApp swimlane owner set.",
   ): void {
@@ -1979,28 +1618,24 @@ export class ControlSurfaceRuntime {
         source: "agent",
         content,
         sender: "system",
-        streamId,
-        piSessionId,
+        swimlaneId,
         metadata: {
-          stream_id: streamId,
-          stream_name: streamName,
-          stream_owner_remote_jid: remoteJid,
+          swimlane_id: swimlaneId,
+          swimlane_name: swimlaneName,
+          remote_jid: remoteJid,
         },
       });
     } catch (error) {
       this.log(
-        `stream WhatsApp owner persist failed: ${error instanceof Error ? error.message : String(error)}`,
+        `swimlane WhatsApp owner persist failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }
 
-  createCustomTools(
-    role: "orchestrator" | "default" = "default",
-    streamId?: string,
-  ): FlitterbotTool[] {
+  createCustomTools(type: SwimlaneType = "default", swimlaneId?: string): FlitterbotTool[] {
     const tools: FlitterbotTool[] = [createQueryBlackboardTool(this.blackboard)];
 
-    if (role === "default") {
+    if (type === "default") {
       tools.push({
         name: "prep_launch",
         label: "Prepare Swimlane Launches",
@@ -2089,7 +1724,7 @@ export class ControlSurfaceRuntime {
             cwd: string;
             skipUserMessage?: boolean;
           };
-          const name = stripStreamNamePrefix(suggestedName);
+          const name = stripSwimlaneNamePrefix(suggestedName);
           const skipUserMessage = skipUserMessageParam === true;
           if (skipUserMessage && !agentMessage?.trim()) {
             return {
@@ -2115,35 +1750,40 @@ export class ControlSurfaceRuntime {
             };
           }
           const effectiveCwd = cwdParam;
-          const parentStream = streamId ? getStreamById(this.blackboard, streamId) : null;
-          const sourceSession = streamId
-            ? this.sessionManager.getByStream(streamId)
-            : this.sessionManager.getDefault();
+          const parentSwimlane = swimlaneId ? getSwimlaneById(this.blackboard, swimlaneId) : null;
+          const sourceSession = swimlaneId
+            ? this.swimlaneManager.get(swimlaneId)
+            : this.swimlaneManager.getDefault();
           const currentItem = sourceSession?.queue.getCurrentItem();
           const currentUserText = currentItem?.text
             ? stripInjectedDatetimeBlocks(currentItem.text)
             : undefined;
           const inheritedReplyMetadata = whatsappReplyMetadataFrom(currentItem);
-          const contextBoundary = getLatestStreamCreatedAt(
+          const contextBoundary = getLatestSwimlaneCreatedAt(
             this.blackboard,
-            parentStream?.stream_user ?? undefined,
+            parentSwimlane?.user_id ?? undefined,
           );
           const messagesAtInvocation =
-            role === "default" && currentUserText && !skipUserMessage
-              ? getRecentDefaultMessages(this.blackboard, 10, contextBoundary)
+            type === "default" && sourceSession && currentUserText && !skipUserMessage
+              ? getRecentDefaultMessages(
+                  this.blackboard,
+                  sourceSession.swimlaneId,
+                  10,
+                  contextBoundary,
+                )
               : [];
 
           const nameTrace =
             suggestedName !== name ? `"${name}" (from "${suggestedName}")` : `"${name}"`;
           this.log(`default agent creating swimlane ${nameTrace} cwd=${effectiveCwd}`);
 
-          const streamUser =
-            parentStream?.stream_user ?? (await loadWhatsAppConfig()).defaultUser ?? undefined;
+          const userId =
+            parentSwimlane?.user_id ?? (await loadWhatsAppConfig()).defaultUser ?? undefined;
 
-          const spawn = await this.spawnStreamWithSession({
+          const spawn = await this.createSwimlaneWithSession({
             name,
             cwd: effectiveCwd,
-            streamUser,
+            userId,
           });
 
           if (!spawn.ok) {
@@ -2155,8 +1795,8 @@ export class ControlSurfaceRuntime {
                 },
               ],
               details: {
-                streamId: spawn.streamId,
-                canonicalName: spawn.streamName,
+                swimlaneId: spawn.id,
+                canonicalName: spawn.name,
                 suggestedName,
                 namePrefixStripped: suggestedName !== name,
                 error: true,
@@ -2164,19 +1804,14 @@ export class ControlSurfaceRuntime {
             };
           }
 
-          const ws = { id: spawn.streamId, name: spawn.streamName };
+          const ws = { id: spawn.id, name: spawn.name };
           const orchestrator = spawn.managed;
 
           try {
             const inheritedRemoteJid = extractRemoteJid(inheritedReplyMetadata);
             if (inheritedRemoteJid) {
               orchestrator.whatsappRemoteJid = inheritedRemoteJid;
-              this.persistStreamWhatsAppOwner(
-                ws.id,
-                ws.name,
-                orchestrator.piSessionId,
-                inheritedRemoteJid,
-              );
+              this.persistSwimlaneWhatsAppOwner(ws.id, ws.name, inheritedRemoteJid);
             }
             const tmuxBootstrapMessage = resolveTmuxBootstrapMessage(
               this.config.tmuxEnabled,
@@ -2203,7 +1838,7 @@ export class ControlSurfaceRuntime {
                     if (!relevantTexts.includes(currentUserText)) {
                       relevantTexts.push(currentUserText);
                     }
-                    prompt = formatStreamPrompt(
+                    prompt = formatSwimlanePrompt(
                       relevantTexts,
                       ws.name,
                       ws.id,
@@ -2214,7 +1849,7 @@ export class ControlSurfaceRuntime {
                       `context classifier: ${relevantTexts.length}/${messagesAtInvocation.length} messages relevant for "${ws.name}"`,
                     );
                   } else {
-                    prompt = this.sessionManager.buildStreamPrompt(
+                    prompt = this.swimlaneManager.buildSwimlanePrompt(
                       currentUserText,
                       ws.name,
                       ws.id,
@@ -2223,7 +1858,7 @@ export class ControlSurfaceRuntime {
                     );
                   }
                 } else {
-                  prompt = this.sessionManager.buildStreamPrompt(
+                  prompt = this.swimlaneManager.buildSwimlanePrompt(
                     currentUserText,
                     ws.name,
                     ws.id,
@@ -2240,7 +1875,7 @@ export class ControlSurfaceRuntime {
                   message:
                     "Context classification failed — swimlane context limited to current message.",
                 });
-                prompt = this.sessionManager.buildStreamPrompt(
+                prompt = this.swimlaneManager.buildSwimlanePrompt(
                   currentUserText,
                   ws.name,
                   ws.id,
@@ -2255,15 +1890,15 @@ export class ControlSurfaceRuntime {
                 source: "web",
                 sender: "system",
                 metadata: {
-                  stream_id: ws.id,
-                  stream_name: ws.name,
+                  swimlane_id: ws.id,
+                  swimlane_name: ws.name,
                   ...inheritedReplyMetadata,
                 },
                 receivedAt: new Date().toISOString(),
               });
               this.log(`enqueued original user message onto swimlane "${ws.name}" (${ws.id})`);
             } else if (skipUserMessage && agentMessage) {
-              const prompt = formatStreamPrompt(
+              const prompt = formatSwimlanePrompt(
                 [],
                 ws.name,
                 ws.id,
@@ -2276,8 +1911,8 @@ export class ControlSurfaceRuntime {
                 source: "web",
                 sender: "system",
                 metadata: {
-                  stream_id: ws.id,
-                  stream_name: ws.name,
+                  swimlane_id: ws.id,
+                  swimlane_name: ws.name,
                   ...inheritedReplyMetadata,
                 },
                 receivedAt: new Date().toISOString(),
@@ -2306,7 +1941,7 @@ export class ControlSurfaceRuntime {
                 },
               ],
               details: {
-                streamId: ws.id,
+                swimlaneId: ws.id,
                 canonicalName: ws.name,
                 suggestedName,
                 namePrefixStripped: suggestedName !== name,
@@ -2321,7 +1956,7 @@ export class ControlSurfaceRuntime {
                 },
               ],
               details: {
-                streamId: ws.id,
+                swimlaneId: ws.id,
                 canonicalName: ws.name,
                 suggestedName,
                 namePrefixStripped: suggestedName !== name,
@@ -2340,7 +1975,7 @@ export class ControlSurfaceRuntime {
         parameters: {
           type: "object",
           properties: {
-            stream_id: {
+            swimlane_id: {
               type: "string",
               description: "ID of the target swimlane",
             },
@@ -2350,27 +1985,26 @@ export class ControlSurfaceRuntime {
                 "Message content to deliver to the orchestrator. Include relevant context.",
             },
           },
-          required: ["stream_id", "message"],
+          required: ["swimlane_id", "message"],
           additionalProperties: false,
         },
         execute: async (_toolCallId: string, params: Record<string, unknown>) => {
-          const { stream_id, message } = params as { stream_id: string; message: string };
-          const { getStreamById } = await import("./blackboard/query-streams.ts");
-          const ws = getStreamById(this.blackboard, stream_id);
+          const { swimlane_id, message } = params as { swimlane_id: string; message: string };
+          const ws = getSwimlaneById(this.blackboard, swimlane_id);
           if (!ws) {
             return {
-              content: [{ type: "text", text: `Swimlane not found: ${stream_id}` }],
+              content: [{ type: "text", text: `Swimlane not found: ${swimlane_id}` }],
               details: { error: true },
             };
           }
-          if (ws.status !== "open") {
+          if (ws.status === "closed") {
             return {
               content: [{ type: "text", text: `Swimlane is closed: ${ws.name}` }],
               details: { error: true },
             };
           }
 
-          const orchestrator = this.sessionManager.getByStream(ws.id);
+          const orchestrator = this.swimlaneManager.get(ws.id);
           if (!orchestrator) {
             return {
               content: [
@@ -2389,11 +2023,10 @@ export class ControlSurfaceRuntime {
               source: "agent",
               content: message,
               sender: "system",
-              streamId: ws.id,
-              piSessionId: orchestrator.piSessionId,
+              swimlaneId: orchestrator.swimlaneId,
               metadata: {
-                stream_id: ws.id,
-                stream_name: ws.name,
+                swimlane_id: ws.id,
+                swimlane_name: ws.name,
                 enqueued_by: "enqueue_message_tool",
               },
             });
@@ -2403,8 +2036,8 @@ export class ControlSurfaceRuntime {
               source: "agent",
               sender: "system",
               metadata: {
-                stream_id: ws.id,
-                stream_name: ws.name,
+                swimlane_id: ws.id,
+                swimlane_name: ws.name,
               },
               receivedAt: new Date().toISOString(),
               serverMessageId: persisted.id,
@@ -2422,7 +2055,7 @@ export class ControlSurfaceRuntime {
           }
 
           this.log(
-            `enqueued message onto stream "${ws.name}" (${ws.id}), queue depth: ${orchestrator.queue.getDepth()}`,
+            `enqueued message onto swimlane "${ws.name}" (${ws.id}), queue depth: ${orchestrator.queue.getDepth()}`,
           );
 
           return {
@@ -2433,8 +2066,8 @@ export class ControlSurfaceRuntime {
               },
             ],
             details: {
-              streamId: ws.id,
-              streamName: ws.name,
+              swimlaneId: ws.id,
+              swimlaneName: ws.name,
               queueDepth: orchestrator.queue.getDepth(),
             },
           };
@@ -2442,7 +2075,7 @@ export class ControlSurfaceRuntime {
       });
     }
 
-    if (role === "orchestrator") {
+    if (type === "orchestrator") {
       tools.push({
         name: "set_up_worktree",
         label: "Set Up Worktree",
@@ -2484,7 +2117,7 @@ export class ControlSurfaceRuntime {
             base_ref?: string;
             force?: boolean;
           };
-          if (!streamId) {
+          if (!swimlaneId) {
             return {
               content: [
                 { type: "text", text: "Error: set_up_worktree is only available on a swimlane." },
@@ -2492,24 +2125,26 @@ export class ControlSurfaceRuntime {
               details: { ok: false },
             };
           }
-          const stream_id = streamId;
-          const latestPiSession = getStreamPiSessionRow(this.blackboard, stream_id);
+          const swimlane_id = swimlaneId;
+          const swimlane = getSwimlaneById(this.blackboard, swimlane_id);
           const orchestratorCwd =
-            latestPiSession?.role === "orchestrator" ? latestPiSession.cwd : undefined;
+            swimlane?.type === "orchestrator" && swimlane.status !== "closed"
+              ? swimlane.cwd
+              : undefined;
           if (!orchestratorCwd) {
             return {
               content: [
                 {
                   type: "text",
-                  text: `Error: no orchestrator pi_session found for swimlane ${stream_id} — cannot resolve repo_path / base_ref defaults.`,
+                  text: `Error: no open orchestrator swimlane found for ${swimlane_id} — cannot resolve repository defaults.`,
                 },
               ],
-              details: { ok: false, streamId: stream_id },
+              details: { ok: false, swimlaneId: swimlane_id },
             };
           }
           const result = await executeSetUpWorktree(
             this.blackboard,
-            stream_id,
+            swimlane_id,
             orchestratorCwd,
             mode,
             base_ref,
@@ -2517,21 +2152,17 @@ export class ControlSurfaceRuntime {
             path,
           );
           if (result.ok) {
-            const worktreePiSessionId = this.sessionManager.getByStream(stream_id)?.piSessionId;
+            const worktreePiSessionId = this.swimlaneManager.get(swimlane_id)?.swimlaneId;
             if (worktreePiSessionId) {
-              this.sessionManager.toolDisplayCache.invalidatePiSession(worktreePiSessionId);
-              this.wsHub.broadcast({
-                type: "worktree_changed",
-                piSessionId: worktreePiSessionId,
-                streamId: stream_id,
-              });
+              this.swimlaneManager.toolDisplayCache.invalidateSwimlane(worktreePiSessionId);
+              this.wsHub.broadcast({ type: "worktree_changed", swimlaneId: swimlane_id });
             }
           }
           return { content: [{ type: "text", text: result.message }], details: result };
         },
       });
 
-      const closeSwimlaneId = streamId;
+      const closeSwimlaneId = swimlaneId;
       tools.push({
         name: "close_swimlane",
         label: "Close Swimlane",
@@ -2573,9 +2204,8 @@ export class ControlSurfaceRuntime {
               details: { ok: false },
             };
           }
-          const managed = this.sessionManager.getByStream(closeSwimlaneId);
-          const streamsSessId = managed?.piSessionId;
-          if (!streamsSessId) {
+          const managed = this.swimlaneManager.get(closeSwimlaneId);
+          if (!managed) {
             return {
               content: [{ type: "text", text: "Error: Orchestrator session not found" }],
               details: {},
@@ -2584,7 +2214,7 @@ export class ControlSurfaceRuntime {
           if (managed.closeRequested) {
             return {
               content: [{ type: "text", text: "Swimlane close is already in progress" }],
-              details: { ok: false, streamId: closeSwimlaneId },
+              details: { ok: false, swimlaneId: closeSwimlaneId },
             };
           }
           managed.queue.freezeAdmission();
@@ -2597,7 +2227,7 @@ export class ControlSurfaceRuntime {
               base_branch,
             );
             if (result.ok) {
-              this.sessionManager.requestStreamClose(closeSwimlaneId, streamsSessId, "tool");
+              this.swimlaneManager.requestSwimlaneClose(closeSwimlaneId, "tool");
             } else {
               managed.queue.restoreAdmission();
             }
@@ -2737,17 +2367,12 @@ export class ControlSurfaceRuntime {
           }
           markSessionEnded(this.blackboard, session.sessionId, "idle_timeout");
         }
-        const defaultManaged = this.sessionManager.getDefault();
-        const allManaged = [
-          ...(defaultManaged ? [defaultManaged] : []),
-          ...this.sessionManager.listStreamSessions(),
-        ];
-        for (const managed of allManaged) {
+        for (const managed of this.swimlaneManager.list()) {
           const snapshot = managed.state.getSnapshot();
           if (snapshot.busy && snapshot.currentTurnStartedAt) {
             const age = Date.now() - Date.parse(snapshot.currentTurnStartedAt);
             if (age > this.config.toolTimeoutMinutes * 60_000) {
-              const label = `${managed.role}${managed.streamId ? ` ws=${managed.streamId}` : ""}`;
+              const label = `${managed.type} swimlane=${managed.swimlaneId}`;
               const ageSeconds = Math.round(age / 1000);
               this.log(`queue turn appears stuck for ${ageSeconds}s (${label})`);
               setHealthFlag(
@@ -2756,9 +2381,9 @@ export class ControlSurfaceRuntime {
                 `Turn stuck for ${ageSeconds}s (${label})`,
                 30,
               );
-              const targetUserId = managed.streamId
-                ? whatsappUserIdFromStreamName(managed.streamName)
-                : metadataString(snapshot.currentItem?.metadata, "whatsapp_user_id");
+              const targetUserId =
+                getSwimlaneById(this.blackboard, managed.swimlaneId)?.user_id ??
+                metadataString(snapshot.currentItem?.metadata, "whatsapp_user_id");
               const remoteJid = extractRemoteJid(snapshot.currentItem?.metadata);
               if (!targetUserId && !remoteJid) {
                 this.log(`stuck-turn WhatsApp alert skipped: no WhatsApp reply target (${label})`);
@@ -2794,7 +2419,11 @@ export class ControlSurfaceRuntime {
 
   log(message: string): void {
     const line = `[${new Date().toISOString()}] ${message}`;
-    fs.appendFileSync(this.config.controlSurfaceLogPath, `${line}\n`, "utf8");
+    try {
+      fs.appendFileSync(this.config.controlSurfaceLogPath, `${line}\n`, "utf8");
+    } catch (error) {
+      console.error("Control surface log write failed", error);
+    }
   }
 
   private async handleWebSocketMessage(
@@ -2811,22 +2440,22 @@ export class ControlSurfaceRuntime {
       this.wsHub.send(client.id, { type: "pong" });
       return;
     }
-    if (payload.type === "subscribe" && typeof payload.piSessionId === "string") {
+    if (payload.type === "subscribe" && typeof payload.swimlaneId === "string") {
       this.wsHub.subscribeClient(
         client.id,
-        payload.piSessionId,
+        payload.swimlaneId,
         Array.isArray(payload.eventTypes) ? payload.eventTypes : undefined,
         payload.after,
       );
       return;
     }
-    if (payload.type === "unsubscribe" && typeof payload.piSessionId === "string") {
-      this.wsHub.unsubscribeClient(client.id, payload.piSessionId);
+    if (payload.type === "unsubscribe" && typeof payload.swimlaneId === "string") {
+      this.wsHub.unsubscribeClient(client.id, payload.swimlaneId);
       return;
     }
     if (payload.type === "message" && typeof payload.text === "string") {
-      const targetPiSessionId =
-        typeof payload.targetPiSessionId === "string" ? payload.targetPiSessionId : undefined;
+      const targetSwimlaneId =
+        typeof payload.targetSwimlaneId === "string" ? payload.targetSwimlaneId : undefined;
 
       const clientMessageId =
         typeof payload.clientMessageId === "string" &&
@@ -2836,30 +2465,29 @@ export class ControlSurfaceRuntime {
           ? payload.clientMessageId
           : undefined;
       const serverMessageId = clientMessageId ?? crypto.randomUUID();
-      let routerMeta: StreamRoutingMeta = {};
-      if (targetPiSessionId) {
-        routerMeta._targetSessionId = targetPiSessionId;
-        const targetSession = this.sessionManager.getByPiSessionId(targetPiSessionId);
-        if (targetSession?.streamId) {
-          routerMeta.stream_id = targetSession.streamId;
-          routerMeta.stream_name = targetSession.streamName ?? undefined;
+      let routerMeta: SwimlaneRoutingMeta = {};
+      if (targetSwimlaneId) {
+        const targetSession = this.swimlaneManager.get(targetSwimlaneId);
+        if (targetSession?.swimlaneId) {
+          routerMeta.swimlane_id = targetSession.swimlaneId;
+          routerMeta.swimlane_name = targetSession.swimlaneName ?? undefined;
         }
       } else {
         try {
           const { classifyMessage } = await import("./classifier/classify.ts");
-          const defaultPiSessionId = this.sessionManager.getDefault()?.piSessionId;
+          const defaultSwimlaneId = this.swimlaneManager.getDefault()?.swimlaneId;
           const result = await classifyMessage(
             payload.text,
             this.blackboard,
             await this.resolveModelRuntime(),
             this.config,
-            defaultPiSessionId,
+            defaultSwimlaneId,
             (await loadWhatsAppConfig()).defaultUser ?? undefined,
           );
           routerMeta = { router_action: result.action };
-          if (result.stream) {
-            routerMeta.stream_id = result.stream.id;
-            routerMeta.stream_name = result.stream.name;
+          if (result.swimlane) {
+            routerMeta.swimlane_id = result.swimlane.id;
+            routerMeta.swimlane_name = result.swimlane.name;
           }
         } catch (error) {
           this.log(
@@ -2873,6 +2501,7 @@ export class ControlSurfaceRuntime {
           text: payload.text,
           source: "web",
           metadata: { via: "ws", ...routerMeta },
+          targetSwimlaneId,
           webClientId: serverMessageId,
           images: Array.isArray(payload.images) ? payload.images : undefined,
           serverMessageId,
@@ -2880,7 +2509,7 @@ export class ControlSurfaceRuntime {
 
         const MAX_USER_WA_LENGTH = 30_000;
         try {
-          const wsLabel = routerMeta.stream_name ? `*[${routerMeta.stream_name}]* ` : "";
+          const wsLabel = routerMeta.swimlane_name ? `*[${routerMeta.swimlane_name}]* ` : "";
           const userText =
             payload.text.length > MAX_USER_WA_LENGTH
               ? `${payload.text.slice(0, MAX_USER_WA_LENGTH)}\n\n[...truncated — full message in web client]`
@@ -2907,7 +2536,7 @@ export class ControlSurfaceRuntime {
   }
 }
 
-function takePendingAssistantMessage(managed: ManagedPiSession) {
+function takePendingAssistantMessage(managed: ManagedSwimlane) {
   const message = managed.pendingAssistantMessage;
   managed.pendingAssistantMessage = undefined;
   return message;
@@ -2951,11 +2580,6 @@ function formatHookMessage(eventName: string, payload: Record<string, unknown>):
 function metadataString(metadata: MessageMetadata | undefined, key: string): string | undefined {
   const value = metadata?.[key];
   return typeof value === "string" && value.trim() ? value : undefined;
-}
-
-function whatsappUserIdFromStreamName(streamName: string | null | undefined): string | undefined {
-  const prefix = "flitterbot: ";
-  return streamName?.startsWith(prefix) ? streamName.slice(prefix.length).trim() : undefined;
 }
 
 function extractRemoteJid(metadata?: MessageMetadata): string | undefined {

@@ -28,8 +28,7 @@ export interface LaunchAgentSessionInput {
   sessionName?: string;
   taskDescription?: string;
   todoistTaskId?: string;
-  piSessionId?: string;
-  streamId?: string;
+  swimlaneId: string;
   agentCommand?: string;
   extraArgs?: string[];
 }

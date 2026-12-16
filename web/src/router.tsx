@@ -40,7 +40,7 @@ export function getRouter() {
     defaultErrorComponent: DefaultCatchBoundary,
     defaultNotFoundComponent: () => <NotFound />,
     scrollRestoration: ({ location }) =>
-      location.pathname !== "/" && !location.pathname.startsWith("/streams"),
+      location.pathname === "/runtime" || location.pathname === "/theme",
   });
 
   setupRouterSsrQueryIntegration({

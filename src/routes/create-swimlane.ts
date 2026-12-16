@@ -2,7 +2,7 @@ import type http from "node:http";
 import path from "node:path";
 import type { CreateSwimlaneRequest } from "../contracts/control-surface-api.ts";
 import type { ControlSurfaceRuntime } from "../runtime.ts";
-import { stripStreamNamePrefix } from "../streams/strip-name-prefix.ts";
+import { stripSwimlaneNamePrefix } from "../swimlanes/strip-name-prefix.ts";
 import { readJsonBody, requireBearer, sendJson } from "./_shared.ts";
 
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
@@ -28,39 +28,46 @@ export async function handleCreateSwimlaneRoute(
   }
 
   const body = parsed as Record<string, unknown>;
-  const prepared = body.message !== undefined || body.sourcePiSessionId !== undefined;
-  let input: CreateSwimlaneRequest;
-
-  if (prepared) {
-    const name = stripStreamNamePrefix(text(body.name));
-    const cwd = text(body.cwd).replace(/^@(?=\/)/, "");
-    const message = text(body.message);
-    const sourcePiSessionId = text(body.sourcePiSessionId);
-    if (!name || !cwd || !message || !sourcePiSessionId) {
-      return sendJson(res, 400, {
-        ok: false,
-        error: "name, cwd, message, and sourcePiSessionId are required launch strings",
-      });
-    }
-    if (!path.isAbsolute(cwd)) {
-      return sendJson(res, 400, { ok: false, error: "cwd must be an absolute path" });
-    }
-    input = { name, cwd, message, sourcePiSessionId };
-  } else {
-    if (
-      (body.name !== undefined && typeof body.name !== "string") ||
-      (body.cwd !== undefined && typeof body.cwd !== "string")
-    ) {
-      return sendJson(res, 400, { ok: false, error: "name and cwd must be strings" });
-    }
-    input = {
-      name: typeof body.name === "string" ? stripStreamNamePrefix(text(body.name)) : undefined,
-      cwd: typeof body.cwd === "string" ? text(body.cwd) : undefined,
-    };
+  const sourceSwimlaneId = text(body.sourceSwimlaneId);
+  if (body.sourceSwimlaneId !== undefined && !sourceSwimlaneId) {
+    return sendJson(res, 400, { ok: false, error: "sourceSwimlaneId must be a nonempty string" });
+  }
+  if (
+    (body.name !== undefined && typeof body.name !== "string") ||
+    (body.cwd !== undefined && typeof body.cwd !== "string")
+  ) {
+    return sendJson(res, 400, { ok: false, error: "name and cwd must be strings" });
   }
 
+  const name = body.name === undefined ? undefined : stripSwimlaneNamePrefix(text(body.name));
+  const rawCwd = body.cwd === undefined ? undefined : text(body.cwd);
+  const cwd = sourceSwimlaneId ? rawCwd?.replace(/^@(?=\/)/, "") : rawCwd;
+  const message = text(body.message);
+  if (body.message !== undefined && (!name || !cwd || !message || !sourceSwimlaneId)) {
+    return sendJson(res, 400, {
+      ok: false,
+      error: "name, cwd, message, and sourceSwimlaneId are required launch strings",
+    });
+  }
+  if (sourceSwimlaneId && cwd !== undefined && !path.isAbsolute(cwd)) {
+    return sendJson(res, 400, { ok: false, error: "cwd must be an absolute path" });
+  }
+
+  const input: CreateSwimlaneRequest = {
+    name,
+    cwd,
+    ...(sourceSwimlaneId ? { sourceSwimlaneId } : {}),
+    ...(message ? { message } : {}),
+  };
+
   try {
-    return sendJson(res, 200, await runtime.createSwimlaneProgrammatic(input));
+    const result = await runtime.createSwimlaneProgrammatic(input);
+    return sendJson(res, 200, {
+      ok: true,
+      id: result.id,
+      name: result.name,
+      ...(result.warning ? { warning: result.warning } : {}),
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return sendJson(res, 400, { ok: false, error: message });

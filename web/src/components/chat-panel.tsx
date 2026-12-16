@@ -1,5 +1,4 @@
 import { Button as BaseButton } from "@base-ui/react/button";
-import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import {
@@ -46,7 +45,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useReopenStream } from "@/hooks/use-reopen-stream";
+import { useReopenSwimlane } from "@/hooks/use-reopen-swimlane";
 import { parsePanelLayout, useUserConfig } from "@/hooks/use-user-config";
 import { useWhyDidYouRender } from "@/hooks/use-why-did-you-render";
 import {
@@ -62,24 +61,24 @@ import { buildConversationRows } from "@/lib/conversation-rows";
 import {
   conversationFindHistoryQueryOptions,
   directoryCompletionsQueryOptions,
-  streamsWorktreeQueryOptions,
+  swimlanesWorktreeQueryOptions,
 } from "@/lib/queries";
 import { focusComposerInput, resolveShortcutScrollContainer } from "@/lib/shortcut-dom";
 import { useShortcutBindingLabel, useShortcuts } from "@/lib/shortcuts";
-import type { StreamRecoveryKind } from "@/lib/stream-recovery";
+import type { SwimlaneRecoveryKind } from "@/lib/swimlane-recovery";
 import { handleTextInputKeyDown } from "@/lib/text-input";
 import type {
   ChatTimelineItem,
   ChatTimelineMessage,
   DirectoryCompletionItem,
   ImageAttachment,
-  StreamSummary,
+  SwimlaneSummary,
   TokenUsage,
   TurnQueueSnapshot,
   UserMessageIndexEntry,
 } from "@/lib/types";
-import { setStreamCwd } from "@/server/streams";
-import { StreamsMessageList, type StreamsMessageListHandle } from "./streams-message-list";
+import { setSwimlaneCwd } from "@/server/swimlanes";
+import { SwimlaneMessageList, type SwimlaneMessageListHandle } from "./swimlane-message-list";
 
 const CHAT_LAYOUT_KEY = "panel:chat-layout";
 const CHAT_LAYOUT_DEFAULT: Record<string, number> = { feed: 85, input: 15 };
@@ -121,7 +120,9 @@ const ContextTicker = memo(function ContextTicker({ usage }: { usage: TokenUsage
 });
 
 type ChatPanelProps = {
-  piSessionId: string;
+  swimlaneId: string;
+  primary: boolean;
+  swimlane: SwimlaneSummary | undefined;
   timeline: ChatTimelineItem[];
   pruneRevision: number;
   turnQueue: TurnQueueSnapshot;
@@ -136,13 +137,7 @@ type ChatPanelProps = {
   onLoadPrevious: () => Promise<void>;
   hasPreviousPage: boolean;
   isFetchingPreviousPage: boolean;
-  streamId?: string;
-  streamName?: string;
-  streamType?: StreamSummary["type"];
-  streamHasWorktree?: boolean;
-  selectedModelId?: string;
-  selectedThinkingLevel?: ModelThinkingLevel;
-  recoveryKind?: StreamRecoveryKind;
+  recoveryKind?: SwimlaneRecoveryKind;
   messageInputDisabled: boolean;
 };
 
@@ -204,6 +199,7 @@ function ConversationFindBar({
           spellCheck={false}
           value={value}
           placeholder="Find…"
+          role="search"
           aria-label="Find in conversation"
           onChange={(event) => onValueChange(event.target.value)}
           onKeyDown={(event) => {
@@ -425,7 +421,9 @@ function CwdPicker({
 }
 
 export function ChatPanel({
-  piSessionId,
+  primary,
+  swimlaneId,
+  swimlane,
   timeline,
   pruneRevision,
   turnQueue,
@@ -437,21 +435,15 @@ export function ChatPanel({
   onLoadPrevious,
   hasPreviousPage,
   isFetchingPreviousPage,
-  streamId,
-  streamName,
-  streamType,
-  streamHasWorktree = false,
-  selectedModelId,
-  selectedThinkingLevel,
   recoveryKind,
   messageInputDisabled,
 }: ChatPanelProps) {
+  const swimlaneHasWorktree = swimlane?.type === "orchestrator" && !!swimlane.worktreePath;
   useWhyDidYouRender?.("ChatPanel", {
-    piSessionId,
+    swimlaneId,
     timeline,
     isSessionBusy,
     isSessionCompacting,
-    streamId,
     recoveryKind,
     messageInputDisabled,
   });
@@ -459,16 +451,16 @@ export function ChatPanel({
   const chatLayout = parsePanelLayout(config, CHAT_LAYOUT_KEY, CHAT_LAYOUT_DEFAULT);
   const { apiClient } = rootApi.useRouteContext();
   const queryClient = useQueryClient();
-  const messageListRef = useRef<StreamsMessageListHandle>(null);
+  const messageListRef = useRef<SwimlaneMessageListHandle>(null);
   const [messageListBottomInset, setMessageListBottomInset] = useState(0);
   const findInputRef = useRef<HTMLInputElement>(null);
   const findPreviousFocusRef = useRef<HTMLElement | null>(null);
   const [findSessionId, setFindSessionId] = useState<string>();
   const [findHistorySessionId, setFindHistorySessionId] = useState<string>();
-  const findOpen = findSessionId === piSessionId;
-  const findHistoryRequested = findHistorySessionId === piSessionId;
+  const findOpen = findSessionId === swimlaneId;
+  const findHistoryRequested = findHistorySessionId === swimlaneId;
   const findHistoryQuery = useQuery({
-    ...conversationFindHistoryQueryOptions(piSessionId),
+    ...conversationFindHistoryQueryOptions(swimlaneId),
     enabled: findHistoryRequested,
   });
   const [findValue, setFindValue] = useState("");
@@ -499,9 +491,9 @@ export function ChatPanel({
     ? findMatchIndex % findResults.matchCount
     : 0;
   const activeFindRowIndex = conversationFindRowAt(findResults, selectedFindMatchIndex);
-  const { data: worktree } = useQuery(streamsWorktreeQueryOptions(piSessionId));
+  const { data: worktree } = useQuery(swimlanesWorktreeQueryOptions(swimlaneId));
   const cwdAbsolute = worktree?.cwdAbsolute ?? null;
-  const canEditCwd = streamType === "work" && Boolean(streamId && cwdAbsolute);
+  const canEditCwd = swimlane?.type === "orchestrator" && Boolean(swimlaneId && cwdAbsolute);
   const cwdShortcutLabel = useShortcutBindingLabel("stream.edit-current-directory", {
     compact: true,
   });
@@ -520,14 +512,14 @@ export function ChatPanel({
 
   const switchCwdMutation = useMutation({
     mutationFn: (cwd: string) => {
-      if (!streamId || streamType !== "work") throw new Error("No swimlane selected");
-      return setStreamCwd({ data: { streamId, cwd } });
+      if (!swimlaneId) throw new Error("No swimlane selected");
+      return setSwimlaneCwd({ data: { swimlaneId, cwd } });
     },
     onSuccess: async () => {
       toast.success("cwd switched");
       setCwdPickerOpen(false);
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["streams-worktree", piSessionId] }),
+        queryClient.invalidateQueries({ queryKey: ["swimlanes-worktree", swimlaneId] }),
         queryClient.invalidateQueries({ queryKey: ["status"] }),
         queryClient.invalidateQueries({ queryKey: ["directory-completions"] }),
       ]);
@@ -604,11 +596,11 @@ export function ChatPanel({
 
   const pendingPostedScrollClientMessageIdsRef = useRef<Set<string>>(new Set());
   const interruptMutation = useMutation({
-    mutationFn: () => apiClient.interruptPiSession(piSessionId),
+    mutationFn: () => apiClient.interruptSwimlane(swimlaneId),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["status"] }),
   });
   const removeQueuedTurnMutation = useMutation({
-    mutationFn: (itemId: string) => apiClient.removeTurnQueueItem(piSessionId, itemId),
+    mutationFn: (itemId: string) => apiClient.removeTurnQueueItem(swimlaneId, itemId),
     onSuccess: (snapshot, itemId) => {
       if (snapshot.removed) {
         const webClientId = turnQueue.items.find((item) => item.id === itemId)?.webClientId;
@@ -618,23 +610,23 @@ export function ChatPanel({
       } else {
         toast.info("Turn was already accepted or is no longer queued");
       }
-      applyTurnQueueSnapshot(queryClient, piSessionId, snapshot);
+      applyTurnQueueSnapshot(queryClient, swimlaneId, snapshot);
     },
     onError: (error) => {
       toast.error(`Failed to remove queued turn: ${String(error)}`);
     },
   });
 
-  const recoverMutation = useReopenStream();
+  const recoverMutation = useReopenSwimlane();
 
   const [isSending, setIsSending] = useState(false);
   const [pruneTarget, setPruneTarget] = useState<string | null>(null);
   const pruneDeleteButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     pendingPostedScrollClientMessageIdsRef.current.clear();
-  }, [piSessionId]);
+  }, [swimlaneId]);
   const pruneMutation = useMutation({
-    mutationFn: (entryId: string) => apiClient.pruneStreamHistory(piSessionId, entryId),
+    mutationFn: (entryId: string) => apiClient.pruneSwimlaneHistory(swimlaneId, entryId),
     onError: (error) => {
       toast.error(
         `Failed to delete messages: ${error instanceof Error ? error.message : String(error)}`,
@@ -643,9 +635,9 @@ export function ChatPanel({
   });
 
   const forkMutation = useMutation({
-    mutationFn: (entryId: string) => apiClient.forkStream(piSessionId, entryId),
+    mutationFn: (entryId: string) => apiClient.forkSwimlane(swimlaneId, entryId),
     onSuccess: (result) => {
-      toast.success(`Forked into new swimlane: ${result.streamName}`);
+      toast.success(`Forked into new swimlane: ${result.name ?? result.id}`);
     },
     onError: (error) => {
       toast.error(
@@ -663,12 +655,12 @@ export function ChatPanel({
     if (!findOpen && document.activeElement instanceof HTMLElement) {
       findPreviousFocusRef.current = document.activeElement;
     }
-    setFindSessionId(piSessionId);
+    setFindSessionId(swimlaneId);
     if (findOpen) {
       findInputRef.current?.focus();
       findInputRef.current?.select();
     }
-  }, [findOpen, piSessionId]);
+  }, [findOpen, swimlaneId]);
 
   const closeConversationFind = useCallback(() => {
     setFindSessionId(undefined);
@@ -697,9 +689,9 @@ export function ChatPanel({
   const changeConversationFindValue = useCallback(
     (value: string) => {
       setFindValue(value);
-      if (value) setFindHistorySessionId(piSessionId);
+      if (value) setFindHistorySessionId(swimlaneId);
     },
-    [piSessionId],
+    [swimlaneId],
   );
 
   useLayoutEffect(() => {
@@ -715,7 +707,7 @@ export function ChatPanel({
     setFindValue("");
     setFindSelection({ query: "", matchIndex: 0 });
     findPreviousFocusRef.current = null;
-  }, [piSessionId]);
+  }, [swimlaneId]);
 
   useEffect(() => {
     if (!findOpen) return;
@@ -811,10 +803,8 @@ export function ChatPanel({
     [messageInputDisabled, onSendMessage, queryClient],
   );
 
-  const effectiveRecoveryKind = recoveryKind && streamId ? recoveryKind : undefined;
-
   const inputHoverButtons = useMemo<MessageInputHoverButton[]>(() => {
-    if (!streamId) {
+    if (primary) {
       return [
         {
           id: "clear-session",
@@ -828,7 +818,7 @@ export function ChatPanel({
         },
       ];
     }
-    if (streamType === "defaultStream") {
+    if (swimlane?.type === "default") {
       return [
         {
           id: "compact-session",
@@ -839,12 +829,12 @@ export function ChatPanel({
     }
 
     const buttons: MessageInputHoverButton[] = [
-      streamHasWorktree
+      swimlaneHasWorktree
         ? {
             id: "close-merge",
             label: "close (merge)",
             insertText:
-              "Ship it (run close_swimlane with the merge option, which commits worktree changes, merges into this repo's flitterbot configured base branch, pushes base branch, then closes this stream)",
+              "Ship it (run close_swimlane with the merge option, which commits worktree changes, merges into this repo's flitterbot configured base branch, pushes base branch, then closes this swimlane)",
           }
         : {
             id: "close-swimlane",
@@ -853,7 +843,7 @@ export function ChatPanel({
           },
     ];
 
-    if (streamHasWorktree) {
+    if (swimlaneHasWorktree) {
       buttons.push({
         id: "close-no-git-ops",
         label: "close (no git ops)",
@@ -871,9 +861,9 @@ export function ChatPanel({
     buttons.push({ id: "compact-session", label: "compact", insertText: "/compact " });
     return buttons;
   }, [
-    streamHasWorktree,
-    streamId,
-    streamType,
+    swimlaneHasWorktree,
+    primary,
+    swimlane?.type,
     worktree?.baseBranch,
     worktree?.branch,
     worktree?.worktreePath,
@@ -887,7 +877,7 @@ export function ChatPanel({
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 @container">
           <h1 className="min-w-0 truncate text-sm font-semibold text-text">
-            {streamName ?? "flitterbot"}
+            {swimlane?.name ?? "flitterbot"}
           </h1>
           {worktree?.cwd && cwdAbsolute && (
             <>
@@ -956,10 +946,10 @@ export function ChatPanel({
       >
         <Panel id="feed" defaultSize="85%" minSize="20%" style={{ overflow: "visible" }}>
           <div className="relative h-full">
-            <StreamsMessageList
-              key={piSessionId} // remount per session: re-arms initial pin
+            <SwimlaneMessageList
+              key={swimlaneId} // remount per session: re-arms initial pin
               ref={messageListRef}
-              piSessionId={piSessionId}
+              swimlaneId={swimlaneId}
               rows={conversationRows}
               pruneRevision={pruneRevision}
               userMessageIndex={userMessageIndex}
@@ -1023,35 +1013,28 @@ export function ChatPanel({
             </DialogContent>
           </Dialog>
           <MessageInput
-            key={streamId ?? piSessionId ?? "__chat__"}
-            draftKey={streamId ?? piSessionId ?? "__chat__"}
+            key={swimlaneId}
+            draftKey={swimlaneId}
             isSending={isSending}
             disabled={messageInputDisabled}
             onSubmit={handleSubmit}
             fillHeight
             autoFocus
-            streamId={streamId}
-            modelSelectorPiSessionId={piSessionId}
-            selectedModelId={selectedModelId}
-            selectedThinkingLevel={selectedThinkingLevel}
+            swimlaneId={swimlaneId}
+            selectedModelId={swimlane?.model?.id}
+            selectedThinkingLevel={swimlane?.model?.thinkingLevel}
             isSessionBusy={isSessionBusy}
             isCompacting={isSessionCompacting}
             onInterrupt={() => interruptMutation.mutate()}
             isInterruptPending={interruptMutation.isPending}
-            recoveryKind={effectiveRecoveryKind}
+            recoveryKind={recoveryKind}
             onRecover={() => {
-              if (streamId && effectiveRecoveryKind) {
-                recoverMutation.mutate({ streamId, recoveryKind: effectiveRecoveryKind });
+              if (recoveryKind) {
+                recoverMutation.mutate({ swimlaneId, recoveryKind: recoveryKind });
               }
             }}
             hoverButtons={inputHoverButtons}
-            internalCommandScope={
-              !streamId
-                ? "surface"
-                : streamType === "defaultStream"
-                  ? "default-stream"
-                  : "work-stream"
-            }
+            internalCommandScope={primary || !swimlane ? "surface" : swimlane.type}
             isRecoverPending={recoverMutation.isPending}
             queuedTurns={turnQueue.items}
             onQueuedTurnsHeightChange={setMessageListBottomInset}

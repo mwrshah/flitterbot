@@ -10,7 +10,7 @@ import {
   decodeHistoryCursor,
   parseVisibleRowLimit,
   takePageEndingBeforeCursor,
-} from "./streams/history.ts";
+} from "./swimlanes/history.ts";
 
 function message(id: string, role: ChatTimelineMessage["role"] = "assistant"): ChatTimelineMessage {
   return {

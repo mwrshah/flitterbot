@@ -35,8 +35,7 @@ function enrichPayload(payload, hookHarness) {
     if (env.FLITTERBOT_TMUX_SESSION) payload.tmux_session = env.FLITTERBOT_TMUX_SESSION;
     if (env.FLITTERBOT_TASK_DESCRIPTION) payload.task_description = env.FLITTERBOT_TASK_DESCRIPTION;
     if (env.FLITTERBOT_TODOIST_TASK_ID) payload.todoist_task_id = env.FLITTERBOT_TODOIST_TASK_ID;
-    if (env.FLITTERBOT_PI_SESSION_ID) payload.pi_session_id = env.FLITTERBOT_PI_SESSION_ID;
-    if (env.FLITTERBOT_STREAM_ID) payload.stream_id = env.FLITTERBOT_STREAM_ID;
+    if (env.FLITTERBOT_SWIMLANE_ID) payload.swimlane_id = env.FLITTERBOT_SWIMLANE_ID;
   }
   return payload;
 }

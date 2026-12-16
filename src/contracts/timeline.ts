@@ -13,7 +13,7 @@ export type MessageSource =
   | "web"
   | "init"
   | "agent"
-  | "stream_outbound";
+  | "swimlane_outbound";
 
 export type ImageAttachment = {
   data: string;
@@ -43,8 +43,8 @@ export type ChatTimelineMessage = {
   blocks?: ChatTimelineMessageBlock[];
   images?: ImageAttachment[];
   source?: MessageSource;
-  streamId?: string;
-  streamName?: string;
+  swimlaneId?: string;
+  swimlaneName?: string;
   compaction?: boolean;
   usage?: TokenUsage;
   createdAt: string;

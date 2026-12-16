@@ -1,7 +1,7 @@
 ---
 name: tmux
 description: Manage Claude Code or Codex across up to 50 tmux sessions (one per terminal window, tiled by WM). Installed at ~/.flitterbot/skills/tmux/SKILL.md.
-argument-hint: "[status|launch|quit|send|message] [session] [args] [--agent-command command]"
+argument-hint: "launch <directory> --swimlane-id <parent-id> [--agent-command command] | status | quit | send | message"
 ---
 
 # tmux — Separate Sessions Workstation
@@ -31,6 +31,8 @@ All commands run through the invocation above.
 When deciding to launch multiple tmux sessions, consider whether the work can split naturally into independent, scoped questions or slices; otherwise, keep it in the current session.
 
 1. **Launch the agent with `sessions.sh launch`** — never raw tmux. The script sets required env vars (`FLITTERBOT_AGENT_MANAGED=1` etc.). Without them, stop hooks won't fire. If launch fails, report the error.
+
+   Every managed launch requires the current open parent swimlane’s ID. Pass `--swimlane-id <parent-id>` once. If omitted, the launcher uses the inherited `FLITTERBOT_SWIMLANE_ID`. Without either, it fails before allocating a session. The child receives the resolved ID as `FLITTERBOT_SWIMLANE_ID` and the hook forwards it as `swimlane_id`.
 
 2. **Send prompts with `message`, not `send`.** `message` verifies the agent started inferring and retries if needed. Use `send` only for raw keystrokes (bare Enter to accept a prompt, typing a shell command).
 
@@ -72,12 +74,14 @@ In examples below, `<S>` is any valid session name (a–z, aa–ax). Substitute 
 
 **Launch** — auto-selects a free session (or reclaims longest-idle). ALWAYS use this form. Output is `Launched in session e (ready)` — parse it to get the session letter.
 
+Replace `<parent-id>` with the current swimlane ID.
+
 ```bash
-/bin/bash "<skill-dir-path>/scripts/sessions.sh" launch ~/project
-/bin/bash "<skill-dir-path>/scripts/sessions.sh" launch ~/project --pi-session-id abc --stream-id def
-/bin/bash "<skill-dir-path>/scripts/sessions.sh" launch ~/Documents/coded-programs/Surtr-worktrees/057-finops-invoices-cron --harness codex
-/bin/bash "<skill-dir-path>/scripts/sessions.sh" launch ~/project --harness codex --agent-command codexy
-/bin/bash "<skill-dir-path>/scripts/sessions.sh" launch ~/project --harness claude //skip --harness unless specified by the user
+parent_id="<parent-id>"
+/bin/bash "<skill-dir-path>/scripts/sessions.sh" launch ~/project --swimlane-id "$parent_id"
+/bin/bash "<skill-dir-path>/scripts/sessions.sh" launch ~/project --swimlane-id "$parent_id" --harness codex
+/bin/bash "<skill-dir-path>/scripts/sessions.sh" launch ~/project --swimlane-id "$parent_id" --harness codex --agent-command codexy
+/bin/bash "<skill-dir-path>/scripts/sessions.sh" launch ~/project --swimlane-id "$parent_id" --harness claude
 ```
 
 **Quit**

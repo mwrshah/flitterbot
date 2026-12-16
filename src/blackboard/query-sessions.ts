@@ -17,8 +17,7 @@ export interface SessionStartPayload {
   tmux_session?: string;
   task_description?: string;
   todoist_task_id?: string;
-  pi_session_id?: string;
-  stream_id?: string;
+  swimlane_id?: string;
 }
 
 function textOrNull(value: unknown): string | null {
@@ -72,8 +71,7 @@ function mapSessionRow(row: ClaudeSessionRow): SessionListItem {
     todoistTaskId: row.todoist_task_id,
     agentManaged: Boolean(row.agent_managed),
     sessionEndReason: row.session_end_reason,
-    streamId: row.stream_id,
-    piSessionId: row.pi_session_id,
+    swimlaneId: row.swimlane_id,
     startedAt: row.started_at,
     endedAt: row.ended_at,
     lastEventAt: row.last_event_at,
@@ -255,8 +253,8 @@ export function insertSession(db: BlackboardDatabase, payload: SessionStartPaylo
        session_id, tmux_session, cwd, project, project_label,
        model, permission_mode, source, status, transcript_path,
        task_description, todoist_task_id, agent_managed,
-       pi_session_id, stream_id, started_at, last_event_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?, ?, ?, ?)
+       swimlane_id, started_at, last_event_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(session_id) DO UPDATE SET
        tmux_session = COALESCE(excluded.tmux_session, sessions.tmux_session),
        cwd = excluded.cwd,
@@ -273,8 +271,7 @@ export function insertSession(db: BlackboardDatabase, payload: SessionStartPaylo
          WHEN excluded.agent_managed IS NOT NULL THEN excluded.agent_managed
          ELSE sessions.agent_managed
        END,
-       pi_session_id = COALESCE(excluded.pi_session_id, sessions.pi_session_id),
-       stream_id = COALESCE(excluded.stream_id, sessions.stream_id),
+       swimlane_id = COALESCE(excluded.swimlane_id, sessions.swimlane_id),
        started_at = MIN(sessions.started_at, excluded.started_at),
        last_event_at = MAX(sessions.last_event_at, excluded.last_event_at)`,
   ).run(
@@ -290,8 +287,7 @@ export function insertSession(db: BlackboardDatabase, payload: SessionStartPaylo
     textOrNull(payload.task_description),
     textOrNull(payload.todoist_task_id),
     payload.agent_managed ? 1 : 0,
-    textOrNull(payload.pi_session_id),
-    textOrNull(payload.stream_id),
+    textOrNull(payload.swimlane_id),
     ts,
     ts,
   );
@@ -311,44 +307,44 @@ export function updateSessionStop(db: BlackboardDatabase, sessionId: string): vo
   ).run(ts, ts, sessionId);
 }
 
-export function getActiveManagedSessionsByPi(
+export function getActiveManagedSessionsBySwimlane(
   db: BlackboardDatabase,
-  piSessionId: string,
+  swimlaneId: string,
 ): SessionListItem[] {
   const rows = db.all<ClaudeSessionRow>(
     `SELECT *
        FROM sessions
-       WHERE pi_session_id = ?
+       WHERE swimlane_id = ?
          AND status IN ('working', 'idle')
          AND agent_managed = 1
        ORDER BY last_event_at DESC`,
-    piSessionId,
+    swimlaneId,
   );
   return rows.map(mapSessionRow);
 }
 
-interface ClaudeSessionWithStreamRow extends ClaudeSessionRow {
-  stream_name: string | null;
+interface ClaudeSessionWithSwimlaneRow extends ClaudeSessionRow {
+  swimlane_name: string | null;
 }
 
-export function getSessionsByPiSessionId(
+export function getSessionsBySwimlaneId(
   db: BlackboardDatabase,
-  piSessionId: string,
+  swimlaneId: string,
 ): DownstreamSessionItem[] {
-  const rows = db.all<ClaudeSessionWithStreamRow>(
-    `SELECT s.*, w.name AS stream_name
+  const rows = db.all<ClaudeSessionWithSwimlaneRow>(
+    `SELECT s.*, w.name AS swimlane_name
        FROM sessions s
-       LEFT JOIN streams w ON s.stream_id = w.id
-       WHERE s.pi_session_id = ?
+       LEFT JOIN swimlanes w ON s.swimlane_id = w.id
+       WHERE s.swimlane_id = ?
          AND s.status != 'ended'
        ORDER BY s.last_event_at DESC`,
-    piSessionId,
+    swimlaneId,
   );
   return rows.map((row) => ({
     sessionId: row.session_id,
     status: row.status,
-    streamId: row.stream_id,
-    streamName: row.stream_name,
+    swimlaneId: row.swimlane_id,
+    swimlaneName: row.swimlane_name,
     tmuxSession: row.tmux_session,
     cwd: row.cwd ?? null,
     taskDescription: row.task_description ?? null,
@@ -356,17 +352,44 @@ export function getSessionsByPiSessionId(
   }));
 }
 
-export function countActiveManagedSessionsByPi(
+export function countActiveManagedSessionsBySwimlane(
   db: BlackboardDatabase,
-  piSessionId: string,
+  swimlaneId: string,
 ): number {
   const row = db.get<CountRow>(
     `SELECT COUNT(*) AS count
        FROM sessions
-       WHERE pi_session_id = ?
+       WHERE swimlane_id = ?
          AND status IN ('working', 'idle')
          AND agent_managed = 1`,
-    piSessionId,
+    swimlaneId,
   );
   return Number(row?.count ?? 0);
+}
+
+export function terminateSessionsBySwimlane(
+  db: BlackboardDatabase,
+  swimlaneId: string,
+  reason = "swimlane_closed",
+): number {
+  const endedAt = nowIso();
+  return Number(
+    db
+      .prepare(
+        `UPDATE sessions SET status = 'ended', session_end_reason = ?, ended_at = ?,
+         last_event_at = MAX(last_event_at, ?) WHERE swimlane_id = ? AND status != 'ended'`,
+      )
+      .run(reason, endedAt, endedAt, swimlaneId).changes,
+  );
+}
+
+export function reassignDefaultSessions(
+  db: BlackboardDatabase,
+  previousId: string,
+  replacementId: string,
+): void {
+  db.prepare(
+    `UPDATE sessions SET swimlane_id = ?
+     WHERE swimlane_id = ? AND agent_managed = 1 AND status != 'ended' AND ended_at IS NULL`,
+  ).run(replacementId, previousId);
 }

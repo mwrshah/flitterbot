@@ -61,7 +61,7 @@ export type ModelSelectorProps = {
   compact?: boolean;
   disabled?: boolean;
   subdued?: boolean;
-  piSessionId: string;
+  swimlaneId: string;
   selectedModelId?: string;
   selectedThinkingLevel?: ModelThinkingLevel;
 };
@@ -71,7 +71,7 @@ export const ModelSelector = memo(function ModelSelector({
   compact,
   disabled,
   subdued,
-  piSessionId,
+  swimlaneId,
   selectedModelId,
   selectedThinkingLevel,
 }: ModelSelectorProps) {
@@ -158,8 +158,8 @@ export const ModelSelector = memo(function ModelSelector({
   });
   const modelMutation = useMutation({
     mutationFn: (id: string) => {
-      if (!piSessionId) throw new Error("No Pi session selected");
-      return apiClient.setPiSessionModel(piSessionId, id);
+      if (!swimlaneId) throw new Error("No swimlane selected");
+      return apiClient.setSwimlaneModel(swimlaneId, id);
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["status"] });
@@ -171,8 +171,8 @@ export const ModelSelector = memo(function ModelSelector({
   });
   const thinkingMutation = useMutation({
     mutationFn: (level: ModelThinkingLevel) => {
-      if (!piSessionId) throw new Error("No Pi session selected");
-      return apiClient.setPiSessionThinkingLevel(piSessionId, level);
+      if (!swimlaneId) throw new Error("No swimlane selected");
+      return apiClient.setSwimlaneThinkingLevel(swimlaneId, level);
     },
     onSuccess: async () => {
       toast.success("Thinking level change queued");
@@ -195,7 +195,7 @@ export const ModelSelector = memo(function ModelSelector({
   const open = pickerState === "open";
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const modelBusy = pinMutation.isPending || modelMutation.isPending;
-  const thinkingDisabled = !piSessionId;
+  const thinkingDisabled = !swimlaneId;
   const firstModel = all[0];
   const initialCommandModel = currentModel ?? firstModel;
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -251,7 +251,7 @@ export const ModelSelector = memo(function ModelSelector({
     [pinMutation.mutate],
   );
   const canOpenModelSearch =
-    !disabled && Boolean(piSessionId) && (catalogPinned.length > 0 || catalogAll.length > 0);
+    !disabled && Boolean(swimlaneId) && (catalogPinned.length > 0 || catalogAll.length > 0);
   const modelSearchShortcutHint = useShortcutBindingLabel("model.search", {
     altLabel: modifierLabel,
   });
@@ -263,7 +263,7 @@ export const ModelSelector = memo(function ModelSelector({
     compact,
     disabled,
     subdued,
-    piSessionId,
+    swimlaneId,
     selectedModelId,
     selectedThinkingLevel,
     apiClient,
@@ -318,7 +318,7 @@ export const ModelSelector = memo(function ModelSelector({
         }
       >
         <Popover.Trigger
-          disabled={disabled || !piSessionId}
+          disabled={disabled || !swimlaneId}
           render={
             <ButtonPrimitive
               focusableWhenDisabled

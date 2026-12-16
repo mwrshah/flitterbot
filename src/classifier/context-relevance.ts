@@ -9,13 +9,13 @@ type ContextRelevanceResult = {
 
 export async function classifyContextRelevance(
   messages: { content: string; created_at: string }[],
-  streamName: string,
+  swimlaneName: string,
   modelRuntime: ModelRuntime,
   config: FlitterbotConfig,
   agentContext?: string,
   logClassifierPrompt?: (message: string) => void,
 ): Promise<boolean[]> {
-  const prompts = buildContextRelevancePrompts(messages, streamName, agentContext);
+  const prompts = buildContextRelevancePrompts(messages, swimlaneName, agentContext);
   logClassifierPrompt?.(`[context classifier] system prompt\n${prompts.systemPrompt}`);
   logClassifierPrompt?.(`[context classifier] user prompt\n${prompts.userPrompt}`);
   const inferred = await inferClassifierJson(modelRuntime, config, prompts);

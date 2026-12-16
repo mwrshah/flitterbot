@@ -1,18 +1,21 @@
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { BlackboardDatabase } from "../blackboard/db.ts";
 import {
-  getRecentConversationByWorkstream,
+  getRecentConversationBySwimlane,
   getRecentDefaultConversation,
 } from "../blackboard/query-messages.ts";
-import { getLatestStreamCreatedAt, listOpenWorkStreams } from "../blackboard/query-streams.ts";
+import {
+  getLatestSwimlaneCreatedAt,
+  listOpenOrchestratorSwimlanes,
+} from "../blackboard/swimlanes.ts";
 import type { FlitterbotConfig } from "../config/schema.ts";
-import type { StreamRow } from "../contracts/index.ts";
+import type { SwimlaneRow } from "../contracts/index.ts";
 import { buildClassificationPrompts } from "../prompts/classifier.ts";
 import { inferClassifierJson } from "./inference.ts";
 
 const DEFAULT_AGENT_PATTERNS = [
-  /^\s*\/new-stream\b/i,
-  /^\s*(new|create|launch|start|open)\s+stream/i,
+  /^\s*\/new-swimlane\b/i,
+  /^\s*(new|create|launch|start|open)\s+swimlane/i,
   /^\s*help me do\b/i,
 ];
 
@@ -44,13 +47,13 @@ function logClassifierPrompt(prompts: { systemPrompt: string; userPrompt: string
   );
 }
 
-function logClassifierResult(result: ClassifyResult, matched: StreamRow | null): void {
+function logClassifierResult(result: ClassifyResult, matched: SwimlaneRow | null): void {
   const bar = "━".repeat(72);
   const outcome = matched
-    ? `MATCHED → stream_name="${matched.name}" stream_id=${matched.id}`
-    : result.stream_id
-      ? `NO MATCH → model returned unknown stream_id=${result.stream_id}`
-      : `NO MATCH → routing to default agent (stream_id=null)`;
+    ? `MATCHED → swimlane_name="${matched.name}" swimlane_id=${matched.id}`
+    : result.swimlane_id
+      ? `NO MATCH → model returned unknown swimlane_id=${result.swimlane_id}`
+      : `NO MATCH → routing to default agent (swimlane_id=null)`;
   console.log(
     [`\n┏${bar}`, `┃ [router] CLASSIFIER RESULT`, `┣${bar}`, `┃ ${outcome}`, `┗${bar}\n`].join(
       "\n",
@@ -59,11 +62,11 @@ function logClassifierResult(result: ClassifyResult, matched: StreamRow | null):
 }
 
 export type ClassifyResult = {
-  stream_id: string | null;
+  swimlane_id: string | null;
 };
 
 export type ClassificationResult = {
-  stream: StreamRow | null;
+  swimlane: SwimlaneRow | null;
   action: "matched" | "none";
 };
 
@@ -72,34 +75,34 @@ export async function classifyMessage(
   db: BlackboardDatabase,
   modelRuntime: ModelRuntime,
   config: FlitterbotConfig,
-  defaultPiSessionId?: string,
+  defaultSwimlaneId?: string,
   ownerUser?: string,
 ): Promise<ClassificationResult> {
   if (shouldShortCircuitToDefault(message)) {
     console.log("[router] short-circuit to default agent: %s", message.slice(0, 120));
-    return { stream: null, action: "none" };
+    return { swimlane: null, action: "none" };
   }
 
-  const streams = listOpenWorkStreams(db, ownerUser);
-  if (streams.length === 0) {
-    console.log("[router] short-circuit: no open streams, routing to default");
-    return { stream: null, action: "none" };
+  const swimlanes = listOpenOrchestratorSwimlanes(db, ownerUser);
+  if (swimlanes.length === 0) {
+    console.log("[router] short-circuit: no open swimlanes, routing to default");
+    return { swimlane: null, action: "none" };
   }
 
-  const recentConversation = getRecentConversationByWorkstream(db, 4);
-  const defaultBoundary = getLatestStreamCreatedAt(db, ownerUser);
-  const defaultConversation = defaultPiSessionId
-    ? getRecentDefaultConversation(db, defaultPiSessionId, 4, defaultBoundary)
+  const recentConversation = getRecentConversationBySwimlane(db, 4, ownerUser);
+  const defaultBoundary = getLatestSwimlaneCreatedAt(db, ownerUser);
+  const defaultConversation = defaultSwimlaneId
+    ? getRecentDefaultConversation(db, defaultSwimlaneId, 4, defaultBoundary)
     : [];
   const prompts = buildClassificationPrompts(
     message,
-    streams,
+    swimlanes,
     recentConversation,
     defaultConversation,
   );
   console.log(
-    "[router] classifying: %d open streams | message: %s",
-    streams.length,
+    "[router] classifying: %d open swimlanes | message: %s",
+    swimlanes.length,
     message.slice(0, 120),
   );
   logClassifierPrompt(prompts);
@@ -110,26 +113,26 @@ export async function classifyMessage(
       !inferred ||
       typeof inferred !== "object" ||
       Array.isArray(inferred) ||
-      !("stream_id" in inferred) ||
-      (inferred.stream_id !== null && typeof inferred.stream_id !== "string")
+      !("swimlane_id" in inferred) ||
+      (inferred.swimlane_id !== null && typeof inferred.swimlane_id !== "string")
     ) {
       throw new Error(`Invalid router response: ${JSON.stringify(inferred)}`);
     }
-    result = { stream_id: inferred.stream_id };
+    result = { swimlane_id: inferred.swimlane_id };
   } catch (error) {
     console.error(
       `[router] classification failed: ${error instanceof Error ? error.message : String(error)}`,
     );
-    return { stream: null, action: "none" };
+    return { swimlane: null, action: "none" };
   }
 
-  const matched = result.stream_id
-    ? (streams.find((ws) => ws.id === result.stream_id) ?? null)
+  const matched = result.swimlane_id
+    ? (swimlanes.find((swimlane) => swimlane.id === result.swimlane_id) ?? null)
     : null;
   logClassifierResult(result, matched);
   if (matched) {
-    return { stream: matched, action: "matched" };
+    return { swimlane: matched, action: "matched" };
   }
 
-  return { stream: null, action: "none" };
+  return { swimlane: null, action: "none" };
 }

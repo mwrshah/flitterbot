@@ -17,35 +17,31 @@ import { InvalidJsonBodyError, sendJson } from "./routes/_shared.ts";
 import { handleBrowserDirectoryCompletionsRoute } from "./routes/browser-directory-completions.ts";
 import { handleBrowserDueTasksRoute } from "./routes/browser-due-tasks.ts";
 import { handleBrowserModelsPinRoute, handleBrowserModelsRoute } from "./routes/browser-models.ts";
-import { handleBrowserPiSessionDiffRoute } from "./routes/browser-pi-session-diff.ts";
-import { handleBrowserPiSessionStreamRoute } from "./routes/browser-pi-session-stream.ts";
-import { handleBrowserPiSessionsRoute } from "./routes/browser-pi-sessions.ts";
 import { handleBrowserSessionSearchRoute } from "./routes/browser-session-search.ts";
 import {
   handleBrowserSessionDetailRoute,
   handleBrowserSessionsRoute,
 } from "./routes/browser-sessions.ts";
 import { handleBrowserSkillsRoute } from "./routes/browser-skills.ts";
-import { handleBrowserStreamsHistoryRoute } from "./routes/browser-streams.ts";
+import { handleBrowserSwimlaneRoute } from "./routes/browser-swimlane.ts";
+import { handleBrowserSwimlaneDiffRoute } from "./routes/browser-swimlane-diff.ts";
+import { handleBrowserSwimlaneHistoryRoute } from "./routes/browser-swimlane-history.ts";
+import { handleBrowserSwimlaneSessionsRoute } from "./routes/browser-swimlane-sessions.ts";
 import { handleBrowserTranscriptRoute } from "./routes/browser-transcript.ts";
 import {
   handleBrowserUserConfigGetRoute,
   handleBrowserUserConfigPutRoute,
 } from "./routes/browser-user-config.ts";
-import { handleCloseSwimlaneNoopRoute } from "./routes/close-swimlane.ts";
-import { handleCompactPiSessionRoute } from "./routes/compact-pi-session.ts";
+import { handleCloseSwimlaneRoute } from "./routes/close-swimlane.ts";
+import { handleCompactSwimlaneRoute } from "./routes/compact-swimlane.ts";
 import { handleCreateSwimlaneRoute } from "./routes/create-swimlane.ts";
 import { handleCronTickRoute } from "./routes/cron-tick.ts";
 import { handleDirectSessionMessageRoute } from "./routes/direct-session-message.ts";
-import { handleForkStreamRoute } from "./routes/fork-stream.ts";
+import { handleForkSwimlaneRoute } from "./routes/fork-swimlane.ts";
 import { handleHookRoute } from "./routes/hooks.ts";
 import { handleMessageRoute } from "./routes/message.ts";
-import { handlePiSessionInterruptRoute } from "./routes/pi-session-interrupt.ts";
-import {
-  handlePiSessionModelRoute,
-  handlePiSessionThinkingLevelRoute,
-} from "./routes/pi-session-model.ts";
-import { handlePinStreamRoute } from "./routes/pin-stream.ts";
+import { handleMoveSwimlaneRoute } from "./routes/move-swimlane.ts";
+import { handlePinSwimlaneRoute } from "./routes/pin-swimlane.ts";
 import {
   handleAuthFlowCancelRoute,
   handleAuthFlowResponseRoute,
@@ -54,13 +50,15 @@ import {
   handleAuthLogoutRoute,
   handleAuthProvidersRoute,
 } from "./routes/provider-auth.ts";
-import { handlePruneStreamHistoryRoute } from "./routes/prune-stream-history.ts";
-import { handleRenameStreamRoute } from "./routes/rename-stream.ts";
-import { handleReopenStreamRoute } from "./routes/reopen-stream.ts";
+import { handlePruneSwimlaneHistoryRoute } from "./routes/prune-swimlane-history.ts";
+import { handleRenameSwimlaneRoute } from "./routes/rename-swimlane.ts";
+import { handleReopenSwimlaneRoute } from "./routes/reopen-swimlane.ts";
 import { handleRuntimeWhatsAppRoute } from "./routes/runtime-whatsapp.ts";
-import { handleSetStreamCwdRoute } from "./routes/set-stream-cwd.ts";
+import { handleSetSwimlaneCwdRoute } from "./routes/set-swimlane-cwd.ts";
 import { handleStatusRoute } from "./routes/status.ts";
 import { handleStopRoute } from "./routes/stop.ts";
+import { handleSwimlaneInterruptRoute } from "./routes/swimlane-interrupt.ts";
+import { handleSwimlaneModelRoute } from "./routes/swimlane-model.ts";
 import { handleRemoveTurnQueueItemRoute } from "./routes/turn-queue.ts";
 import { ControlSurfaceRuntime } from "./runtime.ts";
 import { errorDetail, errorMessage, formatStartupFailure } from "./startup-error.ts";
@@ -233,10 +231,10 @@ async function routeRequest(
     return handleBrowserSessionsRoute(runtime, req, res);
   }
   if (
-    method === CONTROL_SURFACE_ENDPOINTS.streamsHistory.method &&
-    pathname === CONTROL_SURFACE_ENDPOINTS.streamsHistory.path
+    method === CONTROL_SURFACE_ENDPOINTS.swimlanesHistory.method &&
+    pathname === CONTROL_SURFACE_ENDPOINTS.swimlanesHistory.path
   ) {
-    return handleBrowserStreamsHistoryRoute(runtime, req, res);
+    return handleBrowserSwimlaneHistoryRoute(runtime, req, res);
   }
   if (
     method === CONTROL_SURFACE_ENDPOINTS.skills.method &&
@@ -280,51 +278,72 @@ async function routeRequest(
   if (method === "GET" && segments[0] === "api" && segments[1] === "sessions" && segments[2]) {
     return handleBrowserSessionDetailRoute(runtime, req, res, decodeURIComponent(segments[2]));
   }
-  if (
-    method === "GET" &&
-    segments[0] === "api" &&
-    segments[1] === "pi-sessions" &&
-    segments[2] &&
-    segments[3] === "sessions"
-  ) {
-    return handleBrowserPiSessionsRoute(runtime, req, res, decodeURIComponent(segments[2]));
-  }
-  if (
-    method === "GET" &&
-    segments[0] === "api" &&
-    segments[1] === "pi-sessions" &&
-    segments[2] &&
-    segments[3] === "stream" &&
-    !segments[4]
-  ) {
-    return handleBrowserPiSessionStreamRoute(runtime, req, res, decodeURIComponent(segments[2]));
-  }
-  if (
-    method === "GET" &&
-    segments[0] === "api" &&
-    segments[1] === "pi-sessions" &&
-    segments[2] &&
-    segments[3] === "diff" &&
-    !segments[4]
-  ) {
-    return handleBrowserPiSessionDiffRoute(runtime, req, res, decodeURIComponent(segments[2]));
-  }
   if (method === "POST" && segments[0] === "sessions" && segments[1] && segments[2] === "message") {
     return handleDirectSessionMessageRoute(runtime, req, res, decodeURIComponent(segments[1]));
   }
+
+  if (method === "POST" && segments[0] === "api" && segments[1] === "streams" && !segments[2]) {
+    return handleCreateSwimlaneRoute(runtime, req, res);
+  }
   if (
-    method === "POST" &&
     segments[0] === "api" &&
-    segments[1] === "pi-sessions" &&
+    segments[1] === "streams" &&
     segments[2] &&
-    segments[3] === "interrupt"
+    segments[3] &&
+    !segments[4]
   ) {
-    return handlePiSessionInterruptRoute(runtime, req, res, decodeURIComponent(segments[2]));
+    const swimlaneId = decodeURIComponent(segments[2]);
+    const action = segments[3];
+    if (method === "GET" && action === "history") {
+      return handleBrowserSwimlaneHistoryRoute(runtime, req, res, swimlaneId);
+    }
+    if (method === "GET" && action === "sessions") {
+      return handleBrowserSwimlaneSessionsRoute(runtime, req, res, swimlaneId);
+    }
+    if (method === "GET" && action === "worktree") {
+      return handleBrowserSwimlaneRoute(runtime, req, res, swimlaneId);
+    }
+    if (method === "GET" && action === "diff") {
+      return handleBrowserSwimlaneDiffRoute(runtime, req, res, swimlaneId);
+    }
+    if (method === "PUT" && action === "name") {
+      return handleRenameSwimlaneRoute(runtime, req, res, swimlaneId);
+    }
+    if (method === "PUT" && action === "pin") {
+      return handlePinSwimlaneRoute(runtime, req, res, swimlaneId);
+    }
+    if (method === "PUT" && action === "model") {
+      return handleSwimlaneModelRoute(runtime, req, res, swimlaneId);
+    }
+    if (method === "POST" && action === "move") {
+      return handleMoveSwimlaneRoute(runtime, req, res, swimlaneId);
+    }
+    if (method === "POST" && action === "close") {
+      return handleCloseSwimlaneRoute(runtime, req, res, swimlaneId);
+    }
+    if (method === "POST" && action === "reopen") {
+      return handleReopenSwimlaneRoute(runtime, req, res, swimlaneId);
+    }
+    if (method === "POST" && action === "cwd") {
+      return handleSetSwimlaneCwdRoute(runtime, req, res, swimlaneId);
+    }
+    if (method === "POST" && action === "fork") {
+      return handleForkSwimlaneRoute(runtime, req, res, swimlaneId);
+    }
+    if (method === "POST" && action === "compact") {
+      return handleCompactSwimlaneRoute(runtime, req, res, swimlaneId);
+    }
+    if (method === "POST" && action === "prune") {
+      return handlePruneSwimlaneHistoryRoute(runtime, req, res, swimlaneId);
+    }
+    if (method === "POST" && action === "interrupt") {
+      return handleSwimlaneInterruptRoute(runtime, req, res, swimlaneId);
+    }
   }
   if (
     method === "DELETE" &&
     segments[0] === "api" &&
-    segments[1] === "pi-sessions" &&
+    segments[1] === "streams" &&
     segments[2] &&
     segments[3] === "turn-queue" &&
     segments[4] &&
@@ -337,99 +356,6 @@ async function routeRequest(
       decodeURIComponent(segments[2]),
       decodeURIComponent(segments[4]),
     );
-  }
-  if (
-    method === "PUT" &&
-    segments[0] === "api" &&
-    segments[1] === "pi-sessions" &&
-    segments[2] &&
-    segments[3] === "model"
-  ) {
-    return handlePiSessionModelRoute(runtime, req, res, decodeURIComponent(segments[2]));
-  }
-  if (
-    method === "PUT" &&
-    segments[0] === "api" &&
-    segments[1] === "pi-sessions" &&
-    segments[2] &&
-    segments[3] === "thinking-level"
-  ) {
-    return handlePiSessionThinkingLevelRoute(runtime, req, res, decodeURIComponent(segments[2]));
-  }
-  if (
-    method === "POST" &&
-    segments[0] === "api" &&
-    segments[1] === "streams" &&
-    segments[2] &&
-    segments[3] === "reopen"
-  ) {
-    return handleReopenStreamRoute(runtime, req, res, decodeURIComponent(segments[2]));
-  }
-  if (
-    method === "POST" &&
-    segments[0] === "api" &&
-    segments[1] === "streams" &&
-    segments[2] &&
-    segments[3] === "close"
-  ) {
-    return handleCloseSwimlaneNoopRoute(runtime, req, res, decodeURIComponent(segments[2]));
-  }
-  if (
-    method === "PUT" &&
-    segments[0] === "api" &&
-    segments[1] === "streams" &&
-    segments[2] &&
-    segments[3] === "pin"
-  ) {
-    return handlePinStreamRoute(runtime, req, res, decodeURIComponent(segments[2]));
-  }
-  if (
-    method === "PUT" &&
-    segments[0] === "api" &&
-    segments[1] === "streams" &&
-    segments[2] &&
-    segments[3] === "name"
-  ) {
-    return handleRenameStreamRoute(runtime, req, res, decodeURIComponent(segments[2]));
-  }
-  if (
-    method === "POST" &&
-    segments[0] === "api" &&
-    segments[1] === "streams" &&
-    segments[2] &&
-    segments[3] === "cwd"
-  ) {
-    return handleSetStreamCwdRoute(runtime, req, res, decodeURIComponent(segments[2]));
-  }
-  if (method === "POST" && segments[0] === "api" && segments[1] === "streams" && !segments[2]) {
-    return handleCreateSwimlaneRoute(runtime, req, res);
-  }
-  if (
-    method === "POST" &&
-    segments[0] === "api" &&
-    segments[1] === "streams" &&
-    segments[2] === "prune" &&
-    !segments[3]
-  ) {
-    return handlePruneStreamHistoryRoute(runtime, req, res);
-  }
-  if (
-    method === "POST" &&
-    segments[0] === "api" &&
-    segments[1] === "streams" &&
-    segments[2] === "fork" &&
-    !segments[3]
-  ) {
-    return handleForkStreamRoute(runtime, req, res);
-  }
-  if (
-    method === "POST" &&
-    segments[0] === "api" &&
-    segments[1] === "streams" &&
-    segments[2] === "compact" &&
-    !segments[3]
-  ) {
-    return handleCompactPiSessionRoute(runtime, req, res);
   }
   if (
     (method === CONTROL_SURFACE_ENDPOINTS.runtimeWhatsAppStart.method &&

@@ -2,13 +2,13 @@ import { exec as cpExec } from "node:child_process";
 import fs from "node:fs";
 import { promisify } from "node:util";
 import type { BlackboardDatabase } from "../blackboard/db.ts";
-import { getStreamById } from "../blackboard/query-streams.ts";
+import { getSwimlaneById } from "../blackboard/swimlanes.ts";
 
 const execPromise = promisify(cpExec);
 
 type CloseSwimlaneResult = {
   ok: boolean;
-  streamId: string;
+  swimlaneId: string;
   message: string;
   conflicts?: string[];
   merged?: boolean;
@@ -172,28 +172,28 @@ async function pushBranch(cwd: string, targetBranch: string): Promise<boolean> {
 
 export async function executeCloseSwimlane(
   blackboard: BlackboardDatabase,
-  streamId: string,
+  swimlaneId: string,
   mode: "merge" | "noop",
   commitMessage: string,
   baseBranchOverride?: string,
 ): Promise<CloseSwimlaneResult> {
-  const stream = getStreamById(blackboard, streamId);
-  if (!stream) {
-    return { ok: false, streamId, message: `Swimlane ${streamId} not found` };
+  const swimlane = getSwimlaneById(blackboard, swimlaneId);
+  if (!swimlane) {
+    return { ok: false, swimlaneId, message: `Swimlane ${swimlaneId} not found` };
   }
-  if (stream.status !== "open") {
-    return { ok: false, streamId, message: `Swimlane ${streamId} is already closed` };
+  if (swimlane.status === "closed") {
+    return { ok: false, swimlaneId, message: `Swimlane ${swimlaneId} is already closed` };
   }
 
   const targetBranch = baseBranchOverride?.trim() || null;
   if (mode === "merge" && !targetBranch) {
-    const currentBranch = stream.worktree_path
-      ? await inferBranchFromWorktree(stream.worktree_path)
+    const currentBranch = swimlane.worktree_path
+      ? await inferBranchFromWorktree(swimlane.worktree_path)
       : null;
-    const resolvedBaseBranch = stream.base_branch ?? null;
+    const resolvedBaseBranch = swimlane.base_branch ?? null;
     return {
       ok: false,
-      streamId,
+      swimlaneId,
       needsConfirmation: true,
       currentBranch,
       resolvedBaseBranch,
@@ -206,13 +206,13 @@ export async function executeCloseSwimlane(
   let resolvedTargetBranch: string | undefined;
 
   if (mode === "merge" && targetBranch) {
-    const worktreePath = stream.worktree_path;
-    const repoPath = stream.repo_path;
+    const worktreePath = swimlane.worktree_path;
+    const repoPath = swimlane.repo_path;
 
     if (!worktreePath || !repoPath) {
       return {
         ok: false,
-        streamId,
+        swimlaneId,
         message:
           "Swimlane has no worktree_path/repo_path recorded. Cannot merge. Set the worktree path on the swimlane (use set_up_worktree with mode:apply, path, and base_ref for an existing worktree, or mode:apply to create one fresh) and try again, or call close_swimlane with mode:noop to close without merging.",
       };
@@ -220,7 +220,7 @@ export async function executeCloseSwimlane(
     if (!fs.existsSync(worktreePath)) {
       return {
         ok: false,
-        streamId,
+        swimlaneId,
         message: `Worktree at ${worktreePath} no longer exists on disk. Restore the worktree (or update the swimlane's worktree_path via set_up_worktree with mode:apply, path, and base_ref) and try again, or call close_swimlane with mode:noop to close without merging.`,
       };
     }
@@ -229,7 +229,7 @@ export async function executeCloseSwimlane(
     if (!branch) {
       return {
         ok: false,
-        streamId,
+        swimlaneId,
         message: `Could not determine current branch in worktree ${worktreePath} (detached HEAD or git failure). Restore the branch and try again, or call close_swimlane with mode:noop to close without merging.`,
       };
     }
@@ -239,7 +239,7 @@ export async function executeCloseSwimlane(
     if (commitResult.hasChanges && !commitResult.ok) {
       return {
         ok: false,
-        streamId,
+        swimlaneId,
         message: `Failed to commit uncommitted changes in worktree. Commit manually before closing. (${commitResult.message})`,
       };
     }
@@ -247,7 +247,7 @@ export async function executeCloseSwimlane(
     if (mergeResult.ok === false) {
       return {
         ok: false,
-        streamId,
+        swimlaneId,
         message: `${mergeResult.message}. Resolve conflicts there, then call close_swimlane again.`,
         conflicts: mergeResult.conflicts,
       };
@@ -258,7 +258,7 @@ export async function executeCloseSwimlane(
     if (!pushed) {
       return {
         ok: false,
-        streamId,
+        swimlaneId,
         message: `Branch merged to ${targetBranch}, but push to origin failed. The swimlane remains open; retry close after the push succeeds.`,
         merged: true,
         pushed: false,
@@ -266,14 +266,14 @@ export async function executeCloseSwimlane(
     }
   }
 
-  const parts = [`Swimlane "${stream.name}" close prepared.`];
+  const parts = [`Swimlane "${swimlane.name}" close prepared.`];
   if (mode === "noop") parts.push("Git operations skipped (noop mode).");
   if (merged && resolvedTargetBranch) parts.push(`Branch merged to ${resolvedTargetBranch}.`);
   if (pushed) parts.push("Pushed to origin.");
 
   return {
     ok: true,
-    streamId,
+    swimlaneId,
     message: parts.join(" "),
     merged,
     pushed,

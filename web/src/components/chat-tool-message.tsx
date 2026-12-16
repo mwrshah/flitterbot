@@ -52,7 +52,7 @@ const HEADER_COPY_BUTTON_CLASS =
 type ToolMessageProps = {
   item: ChatTimelineTool;
   endItem?: ChatTimelineTool;
-  piSessionId: string;
+  swimlaneId: string;
 };
 
 type ToolResult = { text: string; isError: boolean };
@@ -405,11 +405,11 @@ function usePreparedLaunchCardState(launch: unknown, stateKey: string) {
 
 function PreparedLaunchCard({
   launch,
-  piSessionId,
+  swimlaneId,
   stateKey,
 }: {
   launch: unknown;
-  piSessionId: string;
+  swimlaneId: string;
   stateKey: string;
 }) {
   useWhyDidYouRender?.("PreparedLaunchCard", {});
@@ -421,11 +421,11 @@ function PreparedLaunchCard({
     mutationFn: (value: string) =>
       apiClient.createSwimlane({
         ...(JSON.parse(value) as SwimlaneLaunchArgs),
-        sourcePiSessionId: piSessionId,
+        sourceSwimlaneId: swimlaneId,
       }),
-    onSuccess: ({ streamName, warning }) => {
+    onSuccess: ({ name, id, warning }) => {
       updateState({ launched: true });
-      warning ? toast.warning(warning) : toast.success(`Started swimlane: ${streamName}`);
+      warning ? toast.warning(warning) : toast.success(`Started swimlane: ${name ?? id}`);
     },
   });
   const updateJson = useCallback(
@@ -663,10 +663,10 @@ function pathParam(p: Record<string, unknown>): string {
   return String(p.path ?? p.file_path ?? p.filePath ?? "");
 }
 
-export function ToolMessage({ item, endItem, piSessionId }: ToolMessageProps) {
+export function ToolMessage({ item, endItem, swimlaneId }: ToolMessageProps) {
   useWhyDidYouRender?.("ToolMessage", {});
   const toolUseId = item.toolUseId;
-  const active = useConversationToolState(piSessionId, toolUseId);
+  const active = useConversationToolState(swimlaneId, toolUseId);
   const result = effectiveResult(endItem, active);
   const params = item.displayArgs ?? item.args;
   const toolName = item.tool;
@@ -694,11 +694,16 @@ export function ToolMessage({ item, endItem, piSessionId }: ToolMessageProps) {
     <details
       className="tool-disclosure overflow-hidden rounded-sm bg-background text-text"
       open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
+      onToggle={(event) => {
+        if (name === "prep_launch" && !event.currentTarget.open) {
+          event.currentTarget.open = true;
+          return;
+        }
+        setOpen(event.currentTarget.open);
+      }}
     >
       <summary
         aria-disabled={name === "prep_launch"}
-        onClick={name === "prep_launch" ? (event) => event.preventDefault() : undefined}
         className="tool-disclosure-summary group cursor-pointer select-none list-none pb-2 aria-disabled:cursor-default"
       >
         <div className="flex min-w-0 items-center gap-2">
@@ -720,7 +725,7 @@ export function ToolMessage({ item, endItem, piSessionId }: ToolMessageProps) {
                 key={`${toolUseId}:${index}`}
                 stateKey={`${toolUseId}:${index}`}
                 launch={launch}
-                piSessionId={piSessionId}
+                swimlaneId={swimlaneId}
               />
             ))}
           </div>

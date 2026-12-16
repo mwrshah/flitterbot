@@ -111,8 +111,9 @@ cmd_status() {
 }
 
 _agent_launch_cmd() {
-  local harness="$1" session="$2" stream_id="$3" pi_session_id="$4" args="$5" agent_command="$6"
-  local envp="unset CLAUDECODE; FLITTERBOT_AGENT_MANAGED=1 FLITTERBOT_HARNESS=$harness FLITTERBOT_TMUX_SESSION=$session FLITTERBOT_STREAM_ID=${stream_id} FLITTERBOT_PI_SESSION_ID=${pi_session_id}"
+  local harness="$1" session="$2" swimlane_id="$3" args="$4" agent_command="$5"
+  printf -v swimlane_id '%q' "$swimlane_id"
+  local envp="unset CLAUDECODE; FLITTERBOT_AGENT_MANAGED=1 FLITTERBOT_HARNESS=$harness FLITTERBOT_TMUX_SESSION=$session FLITTERBOT_SWIMLANE_ID=${swimlane_id}"
   local cmd command="${agent_command:-$harness}"
   if [ "$harness" = "codex" ]; then
     cmd="$envp $command --yolo --dangerously-bypass-hook-trust"
@@ -126,16 +127,25 @@ _agent_launch_cmd() {
 }
 
 cmd_launch() {
-  local stream_id="${FLITTERBOT_STREAM_ID:-}"
-  local pi_session_id="${FLITTERBOT_PI_SESSION_ID:-}"
+  local swimlane_id=""
   local harness_arg=""
   local agent_command=""
   local remaining=()
   while [ $# -gt 0 ]; do
     case "$1" in
-      --stream-id) stream_id="$2"; shift 2 ;;
-      --pi-session-id) pi_session_id="$2"; shift 2 ;;
-      --harness) harness_arg="$2"; shift 2 ;;
+      --swimlane-id)
+        if [[ -n "$swimlane_id" || -z "${2:-}" || "$2" == --* ]]; then
+          echo "ERROR: supply --swimlane-id once with the parent swimlane ID"
+          return 1
+        fi
+        swimlane_id="$2"
+        shift 2
+        ;;
+      --harness)
+        _validate_harness "${2:-}" || return 1
+        harness_arg="$2"
+        shift 2
+        ;;
       --agent-command)
         if [ -z "${2:-}" ]; then
           echo "ERROR: --agent-command requires a command"
@@ -147,6 +157,12 @@ cmd_launch() {
       *) remaining+=("$1"); shift ;;
     esac
   done
+  swimlane_id="${swimlane_id:-${FLITTERBOT_SWIMLANE_ID:-}}"
+  if [[ -z "$swimlane_id" || "$swimlane_id" == --* || "$swimlane_id" == *[[:space:]]* ]]; then
+    echo "ERROR: launch requires --swimlane-id <parent-id> or FLITTERBOT_SWIMLANE_ID"
+    return 1
+  fi
+
   local harness
   harness=$(_resolve_launch_harness "$harness_arg")
   _validate_harness "$harness" || return 1
@@ -234,7 +250,7 @@ cmd_launch() {
   fi
 
   local cmd
-  cmd=$(_agent_launch_cmd "$harness" "$session" "$stream_id" "$pi_session_id" "$args" "$agent_command")
+  cmd=$(_agent_launch_cmd "$harness" "$session" "$swimlane_id" "$args" "$agent_command")
   tmux send-keys -t "$session" "$cmd" Enter
   sleep "$SHELL_FORK_GRACE_SECONDS"
 

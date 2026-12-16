@@ -4,7 +4,7 @@ import type { BlackboardDatabase } from "./blackboard/db.ts";
 import { FILE_FINDER_MAX_FILE_SIZE } from "./file-finder/manager.ts";
 
 export type SessionFileSearchResult = {
-  matches: Array<{ piSessionId: string; matchCount: number }>;
+  matches: Array<{ swimlaneId: string; matchCount: number }>;
 };
 
 export function searchSessionFiles(
@@ -52,13 +52,13 @@ export function searchSessionFiles(
   if (sessionFiles.length === 0) return { matches: [] };
 
   const placeholders = sessionFiles.map(() => "?").join(", ");
-  const rows = blackboard.all<{ pi_session_id: string; session_file: string }>(
-    `SELECT pi_session_id, session_file FROM pi_sessions WHERE session_file IN (${placeholders})`,
+  const rows = blackboard.all<{ id: string; session_file: string }>(
+    `SELECT id, session_file FROM swimlanes WHERE session_file IN (${placeholders})`,
     ...sessionFiles,
   );
   return {
     matches: rows.map((row) => ({
-      piSessionId: row.pi_session_id,
+      swimlaneId: row.id,
       matchCount: matchScoreByFile.get(row.session_file)!,
     })),
   };

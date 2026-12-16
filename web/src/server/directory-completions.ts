@@ -6,19 +6,13 @@ const TOKEN = process.env.VITE_FLITTERBOT_TOKEN || "";
 
 export const fetchDirectoryCompletions = createServerFn({ method: "GET" })
   .validator(
-    (input: {
-      query: string;
-      piSessionId?: string;
-      streamId?: string;
-      baseCwd?: string;
-      directoriesOnly?: boolean;
-    }) => input,
+    (input: { query: string; swimlaneId?: string; baseCwd?: string; directoriesOnly?: boolean }) =>
+      input,
   )
   .handler(async ({ data }): Promise<DirectoryCompletionsResponse> => {
     const params = new URLSearchParams([
       ["query", data.query],
-      ...(data.piSessionId ? [["piSessionId", data.piSessionId] as [string, string]] : []),
-      ...(data.streamId ? [["streamId", data.streamId] as [string, string]] : []),
+      ...(data.swimlaneId ? [["swimlaneId", data.swimlaneId] as [string, string]] : []),
       ...(data.baseCwd ? [["baseCwd", data.baseCwd] as [string, string]] : []),
       ...(data.directoriesOnly ? [["directoriesOnly", "true"] as [string, string]] : []),
     ]);

@@ -1,4 +1,15 @@
-export const BLACKBOARD_SCHEMA_VERSION = 26;
+export const BLACKBOARD_SCHEMA_VERSION = 27;
+
+export const V26_DOCUMENT_COLUMNS = {
+  json_documents: ["id", "value_json", "revision", "value_hash"],
+  json_document_projections: [
+    "document_id",
+    "file_path",
+    "synced_file_hash",
+    "pending_export_hash",
+    "pending_export_revision",
+  ],
+};
 
 export const JSON_DOCUMENT_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS json_documents (
@@ -17,24 +28,27 @@ CREATE TABLE IF NOT EXISTS json_document_projections (
 );
 `;
 
+export type SwimlaneType = "default" | "orchestrator";
+export type SwimlaneStatus =
+  | "active"
+  | "waiting_for_user"
+  | "waiting_for_sessions"
+  | "crashed"
+  | "closed";
+
 export type MessageMetadata = {
   router_action?: string;
-  stream_id?: string;
-  stream_name?: string;
-  _targetSessionId?: string;
   serverMessageId?: string;
   [key: string]: unknown;
 };
 
-export type StreamRoutingMeta = {
+export type SwimlaneRoutingMeta = {
   router_action?: string;
-  stream_id?: string;
-  stream_name?: string;
-  _targetSessionId?: string;
+  swimlane_id?: string;
+  swimlane_name?: string;
 };
 
 export type CountRow = { count: number };
-
 export type ContentBlock =
   | { type: "text"; text: string }
   | { type: "tool_use"; name: string; id: string; input: unknown }
@@ -72,14 +86,6 @@ export type ActionResolutionPayload = {
 };
 
 export type ClaudeSessionStatus = "working" | "idle" | "stale" | "ended";
-export type PiSessionStatus =
-  | "active"
-  | "waiting_for_user"
-  | "waiting_for_sessions"
-  | "ended"
-  | "crashed";
-export type StreamStatus = "open" | "closed";
-export type StreamType = "work" | "defaultStream";
 export type WhatsAppMessageDirection = "inbound" | "outbound";
 export type WhatsAppMessageStatus = "pending" | "sent" | "delivered" | "failed";
 export type PendingActionKind =
@@ -89,7 +95,6 @@ export type PendingActionKind =
   | "clarify";
 export type PendingActionStatus = "pending" | "resolved" | "expired" | "canceled";
 export type HookEventName = "SessionStart" | "Stop" | "SessionEnd";
-
 export type HookRouteEventName = "session-start" | "stop" | "session-end";
 
 export const ROUTE_EVENT_TO_HOOK_EVENT: Record<HookRouteEventName, HookEventName> = {
@@ -98,18 +103,31 @@ export const ROUTE_EVENT_TO_HOOK_EVENT: Record<HookRouteEventName, HookEventName
   "session-end": "SessionEnd",
 };
 
-export interface StreamRow {
+export interface SwimlaneRow {
   id: string;
   name: string;
-  type: StreamType;
-  repo_path: string | null;
-  worktree_path: string | null;
-  status: StreamStatus;
+  type: SwimlaneType;
+  status: SwimlaneStatus;
+  user_id: string | null;
+  pinned: number | boolean;
+  sort_order: string | null;
   created_at: string;
   closed_at: string | null;
+  close_reason: string | null;
+  session_file: string | null;
+  cwd: string;
+  repo_path: string | null;
+  worktree_path: string | null;
   base_branch: string | null;
-  pinned: number | boolean;
-  stream_user: string | null;
+  runtime_instance_id: string | null;
+  pid: number | null;
+  agent_dir: string | null;
+  model_provider: string | null;
+  model_id: string | null;
+  thinking_level: string | null;
+  last_prompt_at: string | null;
+  last_event_at: string;
+  last_datetime_reported_at: string | null;
 }
 
 export interface ClaudeSessionRow {
@@ -127,8 +145,7 @@ export interface ClaudeSessionRow {
   todoist_task_id: string | null;
   agent_managed: number | boolean | null;
   session_end_reason: string | null;
-  stream_id: string | null;
-  pi_session_id: string | null;
+  swimlane_id: string | null;
   started_at: string;
   ended_at: string | null;
   last_event_at: string;
@@ -155,7 +172,7 @@ export type UnifiedMessageSource =
   | "cron"
   | "init"
   | "agent"
-  | "stream_outbound";
+  | "swimlane_outbound";
 export type UnifiedMessageDirection = "inbound" | "outbound";
 
 export interface MessageRow {
@@ -164,8 +181,7 @@ export interface MessageRow {
   direction: UnifiedMessageDirection;
   content: string;
   sender: string | null;
-  stream_id: string | null;
-  pi_session_id: string | null;
+  swimlane_id: string | null;
   metadata: string | null;
   created_at: string;
 }
@@ -173,7 +189,7 @@ export interface MessageRow {
 export interface MessageIdMapRow {
   server_id: string;
   agent_id: string | null;
-  pi_session_id: string | null;
+  swimlane_id: string | null;
   created_at: string;
 }
 
@@ -208,168 +224,75 @@ export interface UserConfigRow {
 
 export const BLACKBOARD_SCHEMA_SQL = `
 ${JSON_DOCUMENT_SCHEMA_SQL}
-PRAGMA journal_mode=WAL;
-PRAGMA busy_timeout=5000;
-PRAGMA foreign_keys=ON;
 
-CREATE TABLE IF NOT EXISTS schema_migrations (
-    version INTEGER PRIMARY KEY,
-    applied_at DATETIME NOT NULL DEFAULT (datetime('now'))
+CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at DATETIME NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS swimlanes (
+  id TEXT NOT NULL PRIMARY KEY CHECK (length(id)>0), name TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('default', 'orchestrator')),
+  status TEXT NOT NULL DEFAULT 'waiting_for_user' CHECK (status IN ('active', 'waiting_for_user', 'waiting_for_sessions', 'crashed', 'closed')),
+  user_id TEXT, pinned BOOLEAN NOT NULL DEFAULT 0,
+  sort_order TEXT COLLATE BINARY,
+  created_at DATETIME NOT NULL, closed_at DATETIME, close_reason TEXT,
+  session_file TEXT NOT NULL CHECK (length(session_file)>0), cwd TEXT NOT NULL, repo_path TEXT, worktree_path TEXT, base_branch TEXT,
+  runtime_instance_id TEXT, pid INTEGER, agent_dir TEXT, model_provider TEXT, model_id TEXT,
+  thinking_level TEXT, last_prompt_at DATETIME, last_event_at DATETIME NOT NULL,
+  last_datetime_reported_at DATETIME
 );
-
-CREATE TABLE IF NOT EXISTS streams (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    type TEXT NOT NULL DEFAULT 'work' CHECK (type IN ('work', 'defaultStream')),
-    repo_path TEXT,
-    worktree_path TEXT,
-    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
-    created_at DATETIME NOT NULL DEFAULT (datetime('now')),
-    closed_at TEXT,
-    base_branch TEXT,
-    pinned BOOLEAN NOT NULL DEFAULT 0,
-    stream_user TEXT
-);
-
 CREATE TABLE IF NOT EXISTS sessions (
-    session_id TEXT PRIMARY KEY,
-    tmux_session TEXT,
-    cwd TEXT NOT NULL,
-    project TEXT NOT NULL,
-    project_label TEXT,
-    model TEXT,
-    permission_mode TEXT,
-    source TEXT,
-    status TEXT NOT NULL DEFAULT 'working'
-      CHECK (status IN ('working', 'idle', 'stale', 'ended')),
-    transcript_path TEXT,
-    task_description TEXT,
-    todoist_task_id TEXT,
-    agent_managed BOOLEAN DEFAULT 0,
-    session_end_reason TEXT,
-    stream_id TEXT REFERENCES streams(id) ON DELETE SET NULL,
-    pi_session_id TEXT REFERENCES pi_sessions(pi_session_id) ON DELETE SET NULL,
-    started_at DATETIME NOT NULL,
-    ended_at DATETIME,
-    last_event_at DATETIME NOT NULL,
-    last_tool_started_at DATETIME
+  session_id TEXT PRIMARY KEY, tmux_session TEXT, cwd TEXT NOT NULL, project TEXT NOT NULL,
+  project_label TEXT, model TEXT, permission_mode TEXT, source TEXT,
+  status TEXT NOT NULL DEFAULT 'working' CHECK (status IN ('working', 'idle', 'stale', 'ended')),
+  transcript_path TEXT, task_description TEXT, todoist_task_id TEXT, agent_managed BOOLEAN DEFAULT 0,
+  session_end_reason TEXT, swimlane_id TEXT REFERENCES swimlanes(id) ON DELETE SET NULL,
+  started_at DATETIME NOT NULL, ended_at DATETIME, last_event_at DATETIME NOT NULL, last_tool_started_at DATETIME
 );
-
-CREATE TABLE IF NOT EXISTS pi_sessions (
-    pi_session_id TEXT PRIMARY KEY,
-    role TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'active'
-      CHECK (status IN ('active', 'waiting_for_user', 'waiting_for_sessions', 'ended', 'crashed')),
-    runtime_instance_id TEXT,
-    pid INTEGER,
-    session_file TEXT,
-    cwd TEXT NOT NULL,
-    agent_dir TEXT,
-    model_provider TEXT,
-    model_id TEXT,
-    thinking_level TEXT,
-    started_at DATETIME NOT NULL,
-    last_prompt_at DATETIME,
-    last_event_at DATETIME NOT NULL,
-    ended_at DATETIME,
-    end_reason TEXT,
-    stream_id TEXT REFERENCES streams(id) ON DELETE SET NULL,
-    last_datetime_reported_at DATETIME,
-    session_user TEXT
-);
-
-CREATE INDEX IF NOT EXISTS idx_pi_sessions_stream ON pi_sessions(stream_id);
-CREATE INDEX IF NOT EXISTS idx_pi_sessions_file ON pi_sessions(session_file);
-CREATE INDEX IF NOT EXISTS idx_pi_sessions_default_owner_file
-    ON pi_sessions(role, stream_id, session_user, session_file);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_pi_sessions_one_per_stream
-    ON pi_sessions(stream_id) WHERE stream_id IS NOT NULL;
-CREATE TRIGGER IF NOT EXISTS trg_pi_sessions_immutable_stream
-    BEFORE UPDATE OF stream_id ON pi_sessions
-    WHEN NEW.stream_id IS NOT NULL
-     AND OLD.stream_id IS NOT NEW.stream_id
-BEGIN
-    SELECT RAISE(ABORT, 'Pi session stream ownership is immutable');
-END;
-
 CREATE TABLE IF NOT EXISTS whatsapp_messages (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
-    wa_message_id TEXT,
-    remote_jid TEXT NOT NULL,
-    body TEXT NOT NULL,
-    context_ref TEXT,
-    status TEXT NOT NULL DEFAULT 'pending'
-      CHECK (status IN ('pending', 'sent', 'delivered', 'failed')),
-    error_message TEXT,
-    created_at DATETIME NOT NULL DEFAULT (datetime('now')),
-    processed_at DATETIME
+  id INTEGER PRIMARY KEY AUTOINCREMENT, direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
+  wa_message_id TEXT, remote_jid TEXT NOT NULL, body TEXT NOT NULL, context_ref TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'delivered', 'failed')),
+  error_message TEXT, created_at DATETIME NOT NULL DEFAULT (datetime('now')), processed_at DATETIME
 );
-
 CREATE TABLE IF NOT EXISTS messages (
-    id TEXT PRIMARY KEY,
-    source TEXT NOT NULL CHECK (source IN ('whatsapp', 'web', 'hook', 'cron', 'init', 'agent', 'stream_outbound')),
-    direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
-    content TEXT NOT NULL,
-    sender TEXT,
-    stream_id TEXT REFERENCES streams(id) ON DELETE SET NULL,
-    pi_session_id TEXT REFERENCES pi_sessions(pi_session_id) ON DELETE SET NULL,
-    metadata TEXT,
-    created_at DATETIME NOT NULL DEFAULT (datetime('now'))
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL CHECK (source IN ('whatsapp', 'web', 'hook', 'cron', 'init', 'agent', 'swimlane_outbound')),
+  direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')), content TEXT NOT NULL, sender TEXT,
+  swimlane_id TEXT REFERENCES swimlanes(id) ON DELETE SET NULL, metadata TEXT,
+  created_at DATETIME NOT NULL DEFAULT (datetime('now'))
 );
-
 CREATE TABLE IF NOT EXISTS message_id_map (
-    server_id TEXT PRIMARY KEY,
-    agent_id TEXT,
-    pi_session_id TEXT,
-    created_at DATETIME NOT NULL DEFAULT (datetime('now'))
+  server_id TEXT PRIMARY KEY, agent_id TEXT, swimlane_id TEXT REFERENCES swimlanes(id) ON DELETE SET NULL,
+  created_at DATETIME NOT NULL DEFAULT (datetime('now'))
 );
-CREATE INDEX IF NOT EXISTS idx_message_id_map_agent ON message_id_map(agent_id);
-
 CREATE TABLE IF NOT EXISTS health_flags (
-    flag TEXT PRIMARY KEY,
-    reason TEXT NOT NULL,
-    set_at DATETIME NOT NULL DEFAULT (datetime('now')),
-    expires_at DATETIME,
-    cleared_at DATETIME
+  flag TEXT PRIMARY KEY, reason TEXT NOT NULL, set_at DATETIME NOT NULL DEFAULT (datetime('now')),
+  expires_at DATETIME, cleared_at DATETIME
 );
-
 CREATE TABLE IF NOT EXISTS pending_actions (
-    action_id TEXT PRIMARY KEY,
-    channel TEXT NOT NULL,
-    context_ref TEXT,
-    kind TEXT NOT NULL,
-    prompt_text TEXT NOT NULL,
-    related_session_id TEXT,
-    related_todoist_task_id TEXT,
-    status TEXT NOT NULL DEFAULT 'pending'
-      CHECK (status IN ('pending', 'resolved', 'expired', 'canceled')),
-    created_at DATETIME NOT NULL DEFAULT (datetime('now')),
-    resolved_at DATETIME,
-    resolution_payload TEXT
+  action_id TEXT PRIMARY KEY, channel TEXT NOT NULL, context_ref TEXT, kind TEXT NOT NULL,
+  prompt_text TEXT NOT NULL, related_session_id TEXT, related_todoist_task_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'resolved', 'expired', 'canceled')),
+  created_at DATETIME NOT NULL DEFAULT (datetime('now')), resolved_at DATETIME, resolution_payload TEXT
 );
-
+CREATE TABLE IF NOT EXISTS user_config (
+  user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+  updated_at DATETIME NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (user_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_swimlanes_name ON swimlanes(name);
+CREATE INDEX IF NOT EXISTS idx_swimlanes_status ON swimlanes(status);
+CREATE INDEX IF NOT EXISTS idx_swimlanes_type_status ON swimlanes(type, status);
+CREATE INDEX IF NOT EXISTS idx_swimlanes_user_type ON swimlanes(user_id, type);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_swimlanes_file ON swimlanes(session_file) WHERE session_file IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_swimlanes_current_default ON swimlanes(coalesce(user_id, '')) WHERE type = 'default' AND status != 'closed';
+CREATE INDEX IF NOT EXISTS idx_swimlanes_group_order ON swimlanes(status, pinned, sort_order, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
 CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project);
 CREATE INDEX IF NOT EXISTS idx_sessions_last_event_at ON sessions(last_event_at);
-CREATE INDEX IF NOT EXISTS idx_sessions_stream ON sessions(stream_id);
-CREATE INDEX IF NOT EXISTS idx_sessions_pi_session ON sessions(pi_session_id);
-CREATE INDEX IF NOT EXISTS idx_streams_name ON streams(name);
-CREATE INDEX IF NOT EXISTS idx_pi_sessions_status ON pi_sessions(status);
-CREATE INDEX IF NOT EXISTS idx_pi_sessions_role_status ON pi_sessions(role, status);
-CREATE INDEX IF NOT EXISTS idx_pi_sessions_last_event_at ON pi_sessions(last_event_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_swimlane ON sessions(swimlane_id);
 CREATE INDEX IF NOT EXISTS idx_whatsapp_status_created ON whatsapp_messages(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_pending_actions_status_created ON pending_actions(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_source_created ON messages(source, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at);
-CREATE INDEX IF NOT EXISTS idx_messages_stream ON messages(stream_id);
-CREATE INDEX IF NOT EXISTS idx_messages_pi_session ON messages(pi_session_id);
-
-CREATE TABLE IF NOT EXISTS user_config (
-    user_id TEXT NOT NULL,
-    key TEXT NOT NULL,
-    value TEXT NOT NULL,
-    updated_at DATETIME NOT NULL DEFAULT (datetime('now')),
-    PRIMARY KEY (user_id, key)
-);
+CREATE INDEX IF NOT EXISTS idx_messages_swimlane ON messages(swimlane_id);
+CREATE INDEX IF NOT EXISTS idx_message_id_map_agent ON message_id_map(agent_id);
+CREATE INDEX IF NOT EXISTS idx_message_id_map_swimlane ON message_id_map(swimlane_id);
 `;

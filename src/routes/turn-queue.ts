@@ -7,15 +7,15 @@ export function handleRemoveTurnQueueItemRoute(
   runtime: ControlSurfaceRuntime,
   request: http.IncomingMessage,
   response: http.ServerResponse,
-  piSessionId: string,
+  swimlaneId: string,
   itemId: string,
 ) {
   if (!requireBearer(request, runtime.config.controlSurfaceToken)) {
     return sendJson(response, 401, { error: "unauthorized" });
   }
 
-  const managed = runtime.sessionManager.getByPiSessionId(piSessionId);
-  if (!managed) return sendJson(response, 404, { error: "Pi session not found" });
+  const managed = runtime.swimlaneManager.get(swimlaneId);
+  if (!managed) return sendJson(response, 404, { error: "Swimlane not found" });
 
   const result = managed.queue.remove(itemId);
   const body: RemoveTurnQueueItemResponse = {

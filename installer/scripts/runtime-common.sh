@@ -110,7 +110,7 @@ status_is_ok() {
   " "$body" 2>/dev/null
 }
 
-status_has_active_stream() {
+status_has_active_swimlane() {
   local body="$1"
   if ! status_is_ok "$body"; then
     return 1
@@ -119,13 +119,14 @@ status_has_active_stream() {
   node -e "
     try {
       const s = JSON.parse(process.argv[1]);
-      const d = s.piAgent && s.piAgent.default;
-      process.exit(d && d.piSessionId ? 0 : 1);
+      const id = s.defaultSwimlaneId;
+      const swimlanes = Array.isArray(s.swimlanes) ? s.swimlanes : [];
+      process.exit(id && swimlanes.some((swimlane) => swimlane.id === id) ? 0 : 1);
     } catch { process.exit(1); }
   " "$body" 2>/dev/null
 }
 
-wait_for_active_stream() {
+wait_for_active_swimlane() {
   local host="$1"
   local port="$2"
   local timeout_seconds="$3"
@@ -134,7 +135,7 @@ wait_for_active_stream() {
   while (( SECONDS < deadline )); do
     local body=""
     body=$(curl_status_json "$host" "$port" 2>/dev/null || true)
-    if status_has_active_stream "$body"; then
+    if status_has_active_swimlane "$body"; then
       return 0
     fi
     sleep 1

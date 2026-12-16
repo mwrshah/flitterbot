@@ -10,11 +10,11 @@ export function useCreateSwimlane() {
 
   return useMutation({
     mutationFn: () => apiClient.createSwimlane(),
-    onSuccess: async (stream) => {
+    onSuccess: async (swimlane) => {
       await queryClient.invalidateQueries({ queryKey: ["status"] });
       await navigate({
-        to: "/streams/$piSessionId",
-        params: { piSessionId: stream.piSessionId },
+        to: "/$id",
+        params: { id: swimlane.id },
       });
     },
     onError: (error) => {

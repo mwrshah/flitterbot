@@ -2,11 +2,11 @@ const MAX_OPEN_CONTENT_MATCHES = 4;
 const MAX_CONTENT_MATCHES = 7;
 
 export function projectSidebarRows<
-  T extends { name: string; piSessionId?: string; section: "open" | "closed" },
+  T extends { name: string; swimlaneId?: string; section: "open" | "closed" },
 >(
   rows: readonly T[],
   normalizedQuery: string,
-  matchCountByPiSessionId: ReadonlyMap<string, number>,
+  matchCountBySwimlaneId: ReadonlyMap<string, number>,
 ): readonly T[] {
   if (!normalizedQuery) return rows;
 
@@ -19,12 +19,12 @@ export function projectSidebarRows<
     const name = row.name.toLowerCase();
     if (nameQueries.some((query) => name.includes(query))) {
       (row.section === "open" ? openNameMatches : closedNameMatches).push(row);
-    } else if (row.piSessionId && matchCountByPiSessionId.has(row.piSessionId)) {
+    } else if (row.swimlaneId && matchCountBySwimlaneId.has(row.swimlaneId)) {
       contentMatches.push(row);
     }
   }
   const matchCount = (row: T) =>
-    row.piSessionId ? (matchCountByPiSessionId.get(row.piSessionId) ?? 0) : 0;
+    row.swimlaneId ? (matchCountBySwimlaneId.get(row.swimlaneId) ?? 0) : 0;
   contentMatches.sort((left, right) => matchCount(right) - matchCount(left));
   const openContentMatches = contentMatches.filter((row) => row.section === "open");
   const closedContentMatches = contentMatches.filter((row) => row.section === "closed");

@@ -1,12 +1,12 @@
 import type http from "node:http";
-import { getResumableStreamPiSessionId, getStreamByName } from "../blackboard/query-streams.ts";
+import { getDefaultSwimlane } from "../blackboard/swimlanes.ts";
 import { classifyMessage } from "../classifier/classify.ts";
 import type {
   MessageMetadata,
   MessageRequest,
   MessageResponse,
   MessageSource,
-  StreamRoutingMeta,
+  SwimlaneRoutingMeta,
 } from "../contracts/index.ts";
 import type { ControlSurfaceRuntime } from "../runtime.ts";
 import { loadWhatsAppConfig } from "../whatsapp/load-config.ts";
@@ -29,15 +29,11 @@ export async function handleMessageRoute(
   const source = normalizeSource(body.source);
   const formatted = formatInboundMessage(body.text, source, body.metadata);
 
-  let streamMeta: StreamRoutingMeta = {};
-  if (body.targetPiSessionId) {
-    streamMeta._targetSessionId = body.targetPiSessionId;
-  } else {
+  let swimlaneMeta: SwimlaneRoutingMeta = {};
+  if (!body.targetSwimlaneId) {
     try {
       const classification = await routeMessage(runtime, body.text, source, body.metadata);
-      if (classification) {
-        streamMeta = classification.metadata;
-      }
+      if (classification) swimlaneMeta = classification.metadata;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       runtime.log(`router: failed — ${message}`);
@@ -48,7 +44,8 @@ export async function handleMessageRoute(
   runtime.enqueue({
     text: formatted,
     source,
-    metadata: { ...body.metadata, ...streamMeta },
+    metadata: { ...body.metadata, ...swimlaneMeta },
+    targetSwimlaneId: body.targetSwimlaneId,
     images: Array.isArray(body.images) ? body.images : undefined,
   });
 
@@ -61,10 +58,10 @@ async function routeMessage(
   rawText: string,
   source: MessageSource,
   metadata?: MessageMetadata,
-): Promise<{ metadata: StreamRoutingMeta } | null> {
+): Promise<{ metadata: SwimlaneRoutingMeta } | null> {
   let ownerUser: string | undefined;
-  let fallback: StreamRoutingMeta = { router_action: "default" };
-  let defaultPiSessionId = runtime.sessionManager.getDefault()?.piSessionId;
+  let fallback: SwimlaneRoutingMeta = { router_action: "default" };
+  let defaultSwimlaneId = runtime.swimlaneManager.getDefault()?.swimlaneId;
 
   if (source === "whatsapp") {
     const whatsappUserId =
@@ -77,21 +74,16 @@ async function routeMessage(
     ownerUser = whatsappUserId;
 
     if (whatsappConfig.defaultUser !== whatsappUserId) {
-      const userDefaultStream = getStreamByName(
-        runtime.blackboard,
-        `flitterbot: ${whatsappUserId}`,
-      );
-      if (userDefaultStream?.status !== "open") {
-        throw new Error(`Missing open default stream for WhatsApp user: ${whatsappUserId}`);
+      const userDefaultSwimlane = getDefaultSwimlane(runtime.blackboard, whatsappUserId);
+      if (!userDefaultSwimlane) {
+        throw new Error(`Missing open default swimlane for WhatsApp user: ${whatsappUserId}`);
       }
       fallback = {
         router_action: "matched",
-        stream_id: userDefaultStream.id,
-        stream_name: userDefaultStream.name,
+        swimlane_id: userDefaultSwimlane.id,
+        swimlane_name: userDefaultSwimlane.name,
       };
-      defaultPiSessionId =
-        getResumableStreamPiSessionId(runtime.blackboard, userDefaultStream.id) ??
-        defaultPiSessionId;
+      defaultSwimlaneId = userDefaultSwimlane.id;
     }
   }
 
@@ -101,22 +93,22 @@ async function routeMessage(
       runtime.blackboard,
       await runtime.resolveModelRuntime(),
       runtime.config,
-      defaultPiSessionId,
+      defaultSwimlaneId,
       ownerUser,
     );
-    if (result.stream) {
+    if (result.swimlane) {
       runtime.log(
-        `router: matched stream "${result.stream.name}" (${result.stream.id.slice(0, 8)})`,
+        `router: matched swimlane "${result.swimlane.name}" (${result.swimlane.id.slice(0, 8)})`,
       );
       return {
         metadata: {
           router_action: "matched",
-          stream_id: result.stream.id,
-          stream_name: result.stream.name,
+          swimlane_id: result.swimlane.id,
+          swimlane_name: result.swimlane.name,
         },
       };
     }
-    runtime.log("router: no stream match, routing to fallback");
+    runtime.log("router: no swimlane match, routing to fallback");
     return { metadata: fallback };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);

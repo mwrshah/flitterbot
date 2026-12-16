@@ -1,6 +1,6 @@
 import type { SkillListItem } from "../../../src/contracts/control-surface-api.ts";
 
-export type { PiSessionStatus } from "../../../src/contracts/blackboard.ts";
+export type { SwimlaneStatus } from "../../../src/contracts/blackboard.ts";
 export type {
   AuthFlowPrompt,
   AuthFlowSnapshot,
@@ -16,7 +16,6 @@ export type {
   ModelListItem,
   ModelsListResponse,
   ModelsMutationResponse,
-  PiSessionModelInfo,
   RemoveTurnQueueItemResponse,
   RuntimeWhatsAppControlResponse,
   SessionDetailResponse,
@@ -25,10 +24,11 @@ export type {
   ShortcutBindingsConfig,
   SkillsListResponse,
   StatusResponse,
-  StreamSummary,
-  StreamsHistoryLimit,
-  StreamsHistoryResponse,
   SwimlaneLaunchArgs,
+  SwimlaneModelInfo,
+  SwimlaneSummary,
+  SwimlanesHistoryLimit,
+  SwimlanesHistoryResponse,
 } from "../../../src/contracts/control-surface-api.ts";
 export type {
   ChatTimelineItem,

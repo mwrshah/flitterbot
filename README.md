@@ -32,13 +32,15 @@ Step by step:
 1. Open [http://127.0.0.1:3188](http://127.0.0.1:3188).
 2. Select the settings cog in the top-right corner.
 3. Sign in to OpenAI Codex or another OAuth model provider.
-4. Open the first active stream, *flitterbot*.
+4. Open `/` for the current default swimlane, *flitterbot*.
+
+For an existing v26 installation, complete the [offline swimlane migration](features/swimlanes/V26-CUTOVER-RUNBOOK.md) before starting v27.
 5. Select a model in the message input.
 6. Send your first message.
 
 To use an API key, add the standard Pi environment variable to `.env`, such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`. Restart Flitterbot. When the model appears in the model selector, it is ready to use.
 
-Inbound WhatsApp and Surface messages route through one-shot inference with the configured default Pi model. Direct messages at `/streams/<pi-session-id>` bypass classification.
+Inbound WhatsApp and Surface (`/inbox`) messages route through one-shot inference with the configured default Pi model. Direct messages at `/<swimlane-id>` bypass classification. The swimlane ID is the Pi SDK session ID.
 
 ## Config
 

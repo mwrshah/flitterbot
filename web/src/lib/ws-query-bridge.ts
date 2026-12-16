@@ -26,45 +26,45 @@ export function setupWsQueryBridge(deps: {
   );
 
   const reloadHistory = async (
-    piSessionId: string,
+    swimlaneId: string,
     resumePosition?: ConversationEventPosition,
     reason?: "prune",
   ) => {
-    if (recovering.has(piSessionId)) return;
-    recovering.add(piSessionId);
-    wsClient.pauseSessionSubscription(piSessionId);
-    conversationState.clear(piSessionId);
+    if (recovering.has(swimlaneId)) return;
+    recovering.add(swimlaneId);
+    wsClient.pauseSessionSubscription(swimlaneId);
+    conversationState.clear(swimlaneId);
 
     try {
-      await refreshHistorySnapshot(queryClient, piSessionId, reason);
-      if (wsClient.activeSubscriptionPiSessionId() !== piSessionId) return;
+      await refreshHistorySnapshot(queryClient, swimlaneId, reason);
+      if (wsClient.activeSubscriptionSwimlaneId() !== swimlaneId) return;
       wsClient.setResumePosition(
-        piSessionId,
-        resumePosition ?? latestHistoryPosition(queryClient, piSessionId),
+        swimlaneId,
+        resumePosition ?? latestHistoryPosition(queryClient, swimlaneId),
       );
       wsClient.resumeSessionSubscription();
     } catch (error) {
-      if (wsClient.activeSubscriptionPiSessionId() === piSessionId) {
+      if (wsClient.activeSubscriptionSwimlaneId() === swimlaneId) {
         wsClient.resumeSessionSubscription();
       }
       toast.error(`Failed to reload session history: ${String(error)}`);
     } finally {
-      recovering.delete(piSessionId);
+      recovering.delete(swimlaneId);
     }
   };
 
   const unsubscribeMessages = wsClient.subscribe((message) => {
     if (message.type === "subscribed") {
-      if (message.piSessionId === "*") {
+      if (message.swimlaneId === "*") {
         void queryClient.resetQueries({ queryKey: surfaceQueryKey, exact: true });
       }
       return;
     }
 
-    const piSessionId =
-      "piSessionId" in message && message.piSessionId ? message.piSessionId : undefined;
+    const swimlaneId =
+      "swimlaneId" in message && message.swimlaneId ? message.swimlaneId : undefined;
 
-    if (message.type === "streams_changed" || message.type === "status_changed") {
+    if (message.type === "swimlanes_changed" || message.type === "status_changed") {
       queryClient.invalidateQueries({ queryKey: ["status"] });
       return;
     }
@@ -73,42 +73,35 @@ export function setupWsQueryBridge(deps: {
       const isCompacting = message.type === "compaction_start";
       void queryClient.invalidateQueries({ queryKey: ["status"] });
       queryClient.setQueryData<StatusResponse>(["status"], (status) => {
-        if (!status?.piAgent) return status;
-        if (!message.piSessionId) return status;
+        if (!status) return status;
+        if (!message.swimlaneId) return status;
         return {
           ...status,
-          piAgent: {
-            ...status.piAgent,
-            default:
-              status.piAgent.default?.piSessionId === message.piSessionId
-                ? { ...status.piAgent.default, isCompacting }
-                : status.piAgent.default,
-            orchestrators: status.piAgent.orchestrators.map((session) =>
-              session.piSessionId === message.piSessionId ? { ...session, isCompacting } : session,
-            ),
-          },
+          swimlanes: status.swimlanes.map((swimlane) =>
+            swimlane.id === message.swimlaneId ? { ...swimlane, isCompacting } : swimlane,
+          ),
         };
       });
     }
 
     if (message.type === "sessions_changed") {
       queryClient.invalidateQueries({
-        queryKey: ["streams-downstream-sessions", message.piSessionId],
+        queryKey: ["swimlanes-downstream-sessions", message.swimlaneId],
       });
       return;
     }
 
     if (message.type === "worktree_changed") {
-      queryClient.invalidateQueries({ queryKey: ["streams-worktree", message.piSessionId] });
+      queryClient.invalidateQueries({ queryKey: ["swimlanes-worktree", message.swimlaneId] });
       return;
     }
 
     if (message.type === "error") {
-      if (message.piSessionId && wsClient.activeSubscriptionPiSessionId() !== message.piSessionId) {
-        void refreshHistorySnapshot(queryClient, message.piSessionId).catch(() => {});
+      if (message.swimlaneId && wsClient.activeSubscriptionSwimlaneId() !== message.swimlaneId) {
+        void refreshHistorySnapshot(queryClient, message.swimlaneId).catch(() => {});
         return;
       }
-      if (message.piSessionId) void reloadHistory(message.piSessionId);
+      if (message.swimlaneId) void reloadHistory(message.swimlaneId);
       toast.error(message.message);
       return;
     }
@@ -119,31 +112,31 @@ export function setupWsQueryBridge(deps: {
       return;
     }
 
-    if (!piSessionId || recovering.has(piSessionId)) return;
+    if (!swimlaneId || recovering.has(swimlaneId)) return;
 
     if (message.type === "conversation_reset") {
       void queryClient.invalidateQueries({ queryKey: ["status"] });
-      void reloadHistory(piSessionId, message.position);
+      void reloadHistory(swimlaneId, message.position);
       return;
     }
 
     if (message.type === "history_rewritten") {
-      void reloadHistory(piSessionId, undefined, message.reason === "prune" ? "prune" : undefined);
+      void reloadHistory(swimlaneId, undefined, message.reason === "prune" ? "prune" : undefined);
       return;
     }
 
     if (message.type === "turn_queue_changed") {
-      applyTurnQueueSnapshot(queryClient, piSessionId, message);
+      applyTurnQueueSnapshot(queryClient, swimlaneId, message);
       return;
     }
 
     if (message.type === "assistant_message_snapshot") {
-      conversationState.messageSnapshot(piSessionId, message.messageId, message.blocks);
+      conversationState.messageSnapshot(swimlaneId, message.messageId, message.blocks);
       return;
     }
 
     if (message.type === "assistant_block_set") {
-      conversationState.blockSet(piSessionId, {
+      conversationState.blockSet(swimlaneId, {
         messageId: message.messageId,
         contentIndex: message.contentIndex,
         block: message.block,
@@ -154,7 +147,7 @@ export function setupWsQueryBridge(deps: {
     }
 
     if (message.type === "assistant_block_delta") {
-      conversationState.blockDelta(piSessionId, {
+      conversationState.blockDelta(swimlaneId, {
         messageId: message.messageId,
         contentIndex: message.contentIndex,
         blockType: message.blockType,
@@ -164,16 +157,16 @@ export function setupWsQueryBridge(deps: {
     }
 
     if (message.type === "message_end") {
-      upsertNewestHistoryItems(queryClient, piSessionId, message.items);
-      conversationState.finishMessage(piSessionId);
+      upsertNewestHistoryItems(queryClient, swimlaneId, message.items);
+      conversationState.finishMessage(swimlaneId);
       return;
     }
 
-    if (message.type === "stream_surfaced") {
+    if (message.type === "swimlane_surfaced") {
       const surfacedMessage: ChatTimelineMessage = {
         ...message.message,
-        streamId: message.message.streamId ?? message.streamId,
-        streamName: message.message.streamName ?? message.streamName,
+        swimlaneId: message.message.swimlaneId ?? message.swimlaneId,
+        swimlaneName: message.message.swimlaneName ?? message.swimlaneName,
       };
       if (!surfacedMessage.content.trim() && !surfacedMessage.images?.length) return;
       void surfaceLiveUpdater.update(surfacedMessage);
@@ -181,7 +174,7 @@ export function setupWsQueryBridge(deps: {
     }
 
     if (message.type === "tool_execution_update") {
-      conversationState.tool(piSessionId, {
+      conversationState.tool(swimlaneId, {
         toolUseId: message.toolUseId,
         pending: true,
         partialResult: message.partialResult,
@@ -190,12 +183,12 @@ export function setupWsQueryBridge(deps: {
     }
 
     if (message.type === "tool_execution_start") {
-      conversationState.tool(piSessionId, { toolUseId: message.toolUseId, pending: true });
+      conversationState.tool(swimlaneId, { toolUseId: message.toolUseId, pending: true });
       return;
     }
 
     if (message.type === "tool_execution_end") {
-      conversationState.tool(piSessionId, {
+      conversationState.tool(swimlaneId, {
         toolUseId: message.toolUseId,
         pending: false,
         partialResult: message.result,
@@ -205,23 +198,23 @@ export function setupWsQueryBridge(deps: {
     }
 
     if (message.type === "tool_result") {
-      upsertNewestHistoryItems(queryClient, piSessionId, [message.item]);
-      conversationState.dropTool(piSessionId, message.item.toolUseId);
+      upsertNewestHistoryItems(queryClient, swimlaneId, [message.item]);
+      conversationState.dropTool(swimlaneId, message.item.toolUseId);
       return;
     }
 
     if (message.type === "turn_end") {
       streamingUiDebug(
         "[debug][ws-bridge] turn_end: clearing transient state for session=%s",
-        piSessionId,
+        swimlaneId,
       );
-      conversationState.clear(piSessionId);
+      conversationState.clear(swimlaneId);
       return;
     }
 
     if (message.type === "agent_end") {
-      conversationState.clear(piSessionId);
-      if (message.aborted) void reloadHistory(piSessionId);
+      conversationState.clear(swimlaneId);
+      if (message.aborted) void reloadHistory(swimlaneId);
     }
   });
 

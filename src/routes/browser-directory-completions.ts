@@ -25,10 +25,10 @@ export async function handleBrowserDirectoryCompletionsRoute(
 ) {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const rawQuery = url.searchParams.get("query") ?? "";
-  const streamId = url.searchParams.get("streamId");
+  const swimlaneId = url.searchParams.get("swimlaneId");
   const requestedBaseCwd = url.searchParams.get("baseCwd");
   const directoriesOnly = url.searchParams.get("directoriesOnly") === "true";
-  const baseCwd = await resolveBaseCwd(runtime, streamId, requestedBaseCwd);
+  const baseCwd = await resolveBaseCwd(runtime, swimlaneId, requestedBaseCwd);
   const resolution = resolveRepoSearch(baseCwd, rawQuery);
   const isFuzzyQuery = !directoriesOnly && Boolean(resolution?.repoRoot && resolution.searchTerm);
   const directoryItems = await listDirectoryCompletionItems(
@@ -230,19 +230,19 @@ function mergeCompletionItems(
 
 async function resolveBaseCwd(
   runtime: ControlSurfaceRuntime,
-  streamId: string | null,
+  swimlaneId: string | null,
   requestedBaseCwd: string | null,
 ): Promise<string> {
   if (requestedBaseCwd && path.isAbsolute(requestedBaseCwd)) {
     return path.resolve(requestedBaseCwd);
   }
-  if (streamId) {
-    const { getStreamById } = await import("../blackboard/query-streams.ts");
-    const stream = getStreamById(runtime.blackboard, streamId);
-    if (stream?.repo_path) return stream.repo_path;
+  if (swimlaneId) {
+    const { getSwimlaneById } = await import("../blackboard/swimlanes.ts");
+    const swimlane = getSwimlaneById(runtime.blackboard, swimlaneId);
+    if (swimlane?.repo_path) return swimlane.repo_path;
   }
-  const defaultPi = runtime.sessionManager.getDefault();
-  return defaultPi ? runtime.config.projectsDir : process.cwd();
+  const defaultSwimlane = runtime.swimlaneManager.getDefault();
+  return defaultSwimlane ? runtime.config.projectsDir : process.cwd();
 }
 
 function resolveRepoSearch(

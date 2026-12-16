@@ -13,7 +13,7 @@ export interface WebSocketClientMessageEvent {
   type: "message";
   text: string;
   images?: ImageAttachment[];
-  targetPiSessionId?: string;
+  targetSwimlaneId?: string;
   modelId?: string;
   clientMessageId?: string;
 }
@@ -25,14 +25,14 @@ export interface ConversationEventPosition {
 
 export interface WebSocketClientSubscribeEvent {
   type: "subscribe";
-  piSessionId: string;
+  swimlaneId: string;
   eventTypes?: string[];
   after?: ConversationEventPosition;
 }
 
 export interface WebSocketClientUnsubscribeEvent {
   type: "unsubscribe";
-  piSessionId: string;
+  swimlaneId: string;
 }
 
 export interface WebSocketClientPingEvent {
@@ -73,22 +73,20 @@ export type TurnQueueSnapshot = {
 
 export interface TurnQueueChangedWebSocketEvent extends TurnQueueSnapshot {
   type: "turn_queue_changed";
-  piSessionId: string;
+  swimlaneId: string;
 }
 
 export interface QueueItemStartWebSocketEvent {
   type: "queue_item_start";
   item: QueuedTurnSummary;
-  piSessionId?: string;
-  streamId?: string;
+  swimlaneId: string;
 }
 
 export interface QueueItemEndWebSocketEvent {
   type: "queue_item_end";
   itemId: string;
   error?: string;
-  piSessionId?: string;
-  streamId?: string;
+  swimlaneId: string;
 }
 
 export type AssistantBlockSnapshot = {
@@ -99,21 +97,21 @@ export type AssistantBlockSnapshot = {
 
 export interface AssistantBlockSetWebSocketEvent extends AssistantBlockSnapshot {
   type: "assistant_block_set";
-  piSessionId?: string;
+  swimlaneId: string;
   messageId: string;
   contentIndex: number;
 }
 
 export interface AssistantMessageSnapshotWebSocketEvent {
   type: "assistant_message_snapshot";
-  piSessionId: string;
+  swimlaneId: string;
   messageId: string;
   blocks: AssistantBlockSnapshot[];
 }
 
 export interface AssistantBlockDeltaWebSocketEvent {
   type: "assistant_block_delta";
-  piSessionId?: string;
+  swimlaneId: string;
   messageId: string;
   contentIndex: number;
   blockType: "text" | "thinking";
@@ -122,13 +120,13 @@ export interface AssistantBlockDeltaWebSocketEvent {
 
 export interface MessageEndWebSocketEvent {
   type: "message_end";
-  piSessionId?: string;
+  swimlaneId: string;
   items: ChatTimelineItem[];
 }
 
 export interface ToolExecutionStartWebSocketEvent {
   type: "tool_execution_start";
-  piSessionId: string;
+  swimlaneId: string;
   tool: string;
   toolUseId: string;
   args: unknown;
@@ -138,7 +136,7 @@ export interface ToolExecutionStartWebSocketEvent {
 
 export interface ToolExecutionEndWebSocketEvent {
   type: "tool_execution_end";
-  piSessionId: string;
+  swimlaneId: string;
   tool: string;
   toolUseId: string;
   result: unknown;
@@ -148,7 +146,7 @@ export interface ToolExecutionEndWebSocketEvent {
 
 export interface ToolExecutionUpdateWebSocketEvent {
   type: "tool_execution_update";
-  piSessionId: string;
+  swimlaneId: string;
   toolUseId: string;
   partialResult: unknown;
   timestamp: string;
@@ -156,29 +154,28 @@ export interface ToolExecutionUpdateWebSocketEvent {
 
 export interface ToolResultWebSocketEvent {
   type: "tool_result";
-  piSessionId?: string;
+  swimlaneId: string;
   item: ChatTimelineTool;
 }
 
 export interface TurnEndWebSocketEvent {
   type: "turn_end";
-  piSessionId: string;
+  swimlaneId: string;
   timestamp: string;
 }
 
-export interface StreamSurfacedWebSocketEvent {
-  type: "stream_surfaced";
+export interface SwimlaneSurfacedWebSocketEvent {
+  type: "swimlane_surfaced";
   message: ChatTimelineMessage;
-  piSessionId: string;
-  streamId?: string;
-  streamName?: string;
+  swimlaneId: string;
+  swimlaneName?: string;
 }
 
-export interface StreamsChangedWebSocketEvent {
-  type: "streams_changed";
-  reason: "created" | "closed" | "reopened" | "pinned" | "renamed" | "cwd_changed";
-  streamId: string;
-  streamName?: string;
+export interface SwimlanesChangedWebSocketEvent {
+  type: "swimlanes_changed";
+  reason: "created" | "closed" | "reopened" | "pinned" | "renamed" | "cwd_changed" | "reordered";
+  swimlaneId: string;
+  swimlaneName?: string;
 }
 
 export interface StatusChangedWebSocketEvent {
@@ -193,81 +190,60 @@ export interface PongWebSocketEvent {
 
 export interface SubscribedWebSocketEvent {
   type: "subscribed";
-  piSessionId: string;
+  swimlaneId: string;
 }
 
 export interface ErrorWebSocketEvent {
   type: "error";
   message: string;
-  piSessionId?: string;
+  swimlaneId?: string;
 }
 
 export interface SessionsChangedWebSocketEvent {
   type: "sessions_changed";
-  piSessionId: string;
+  swimlaneId: string;
   reason: "registered" | "ended" | "stopped";
 }
 
 export interface WorktreeChangedWebSocketEvent {
   type: "worktree_changed";
-  piSessionId: string;
-  streamId: string;
+  swimlaneId: string;
 }
 
 export interface ResourcesReloadedWebSocketEvent {
   type: "resources_reloaded";
 }
 
-export interface AgentStartWebSocketEvent {
-  type: "agent_start";
-  piSessionId?: string;
-}
-
 export interface AgentEndWebSocketEvent {
   type: "agent_end";
-  piSessionId?: string;
+  swimlaneId: string;
   aborted?: boolean;
-}
-
-export interface TurnStartWebSocketEvent {
-  type: "turn_start";
-  piSessionId?: string;
 }
 
 export interface CompactionStartWebSocketEvent {
   type: "compaction_start";
-  piSessionId: string;
+  swimlaneId: string;
   reason: "manual" | "threshold" | "overflow";
 }
 
 export interface CompactionEndWebSocketEvent {
   type: "compaction_end";
-  piSessionId: string;
+  swimlaneId: string;
   reason: "manual" | "threshold" | "overflow";
   aborted: boolean;
   willRetry: boolean;
   errorMessage?: string;
 }
 
-export interface AutoRetryStartWebSocketEvent {
-  type: "auto_retry_start";
-  piSessionId?: string;
-}
-
-export interface AutoRetryEndWebSocketEvent {
-  type: "auto_retry_end";
-  piSessionId?: string;
-}
-
 export interface HistoryRewrittenWebSocketEvent {
   type: "history_rewritten";
-  piSessionId: string;
+  swimlaneId: string;
   reason: "prune" | "compact";
 }
 
 export interface ConversationResetWebSocketEvent {
   type: "conversation_reset";
-  piSessionId: string;
+  swimlaneId: string;
   position: ConversationEventPosition;
   reason: "incarnation_changed" | "replay_expired";
 }
@@ -286,17 +262,13 @@ type ControlSurfaceWebSocketServerEventPayload =
   | ToolExecutionEndWebSocketEvent
   | ToolResultWebSocketEvent
   | TurnEndWebSocketEvent
-  | TurnStartWebSocketEvent
-  | AgentStartWebSocketEvent
   | AgentEndWebSocketEvent
   | CompactionStartWebSocketEvent
   | CompactionEndWebSocketEvent
-  | AutoRetryStartWebSocketEvent
-  | AutoRetryEndWebSocketEvent
   | HistoryRewrittenWebSocketEvent
   | ConversationResetWebSocketEvent
-  | StreamSurfacedWebSocketEvent
-  | StreamsChangedWebSocketEvent
+  | SwimlaneSurfacedWebSocketEvent
+  | SwimlanesChangedWebSocketEvent
   | StatusChangedWebSocketEvent
   | SessionsChangedWebSocketEvent
   | WorktreeChangedWebSocketEvent

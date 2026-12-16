@@ -25,7 +25,7 @@ type WebSocketMessageHandler = (
 ) => void | Promise<void>;
 
 type ReplayEvent = {
-  piSessionId: string;
+  swimlaneId: string;
   payload: ControlSurfaceWebSocketServerEvent;
 };
 
@@ -40,9 +40,7 @@ const REPLAYED_EVENT_TYPES = new Set([
   "tool_execution_update",
   "tool_execution_end",
   "tool_result",
-  "turn_start",
   "turn_end",
-  "agent_start",
   "agent_end",
   "compaction_start",
   "compaction_end",
@@ -54,8 +52,8 @@ export class WebSocketHub {
   private readonly clients = new Map<string, WebSocketClient>();
   private readonly onMessage?: WebSocketMessageHandler;
   private readonly incarnation = crypto.randomUUID();
-  private readonly sequenceBySession = new Map<string, number>();
-  private readonly historySequenceBySession = new Map<string, number>();
+  private readonly sequenceBySwimlane = new Map<string, number>();
+  private readonly historySequenceBySwimlane = new Map<string, number>();
   private readonly conversationSnapshotProviders = new Map<string, ConversationSnapshotProvider>();
   private replayEvents: ReplayEvent[] = [];
   private replayStart = 0;
@@ -128,39 +126,38 @@ export class WebSocketHub {
     this.publish(payload, true);
   }
 
-  historyPosition(piSessionId: string): ConversationEventPosition {
+  historyPosition(swimlaneId: string): ConversationEventPosition {
     return {
       incarnation: this.incarnation,
-      sequence: this.historySequenceBySession.get(piSessionId) ?? 0,
+      sequence: this.historySequenceBySwimlane.get(swimlaneId) ?? 0,
     };
   }
 
   setConversationSnapshotProvider(
-    piSessionId: string,
+    swimlaneId: string,
     provider: ConversationSnapshotProvider,
   ): () => void {
-    this.conversationSnapshotProviders.set(piSessionId, provider);
+    this.conversationSnapshotProviders.set(swimlaneId, provider);
     return () => {
-      if (this.conversationSnapshotProviders.get(piSessionId) === provider) {
-        this.conversationSnapshotProviders.delete(piSessionId);
+      if (this.conversationSnapshotProviders.get(swimlaneId) === provider) {
+        this.conversationSnapshotProviders.delete(swimlaneId);
       }
     };
   }
 
   private publish(payload: ControlSurfaceWebSocketServerEvent, historyCommit: boolean): void {
-    const piSessionId =
-      "piSessionId" in payload ? (payload.piSessionId as string | undefined) : undefined;
+    const swimlaneId = "swimlaneId" in payload ? payload.swimlaneId : undefined;
     const eventType = payload.type;
     let published = payload;
-    if (piSessionId && REPLAYED_EVENT_TYPES.has(eventType)) {
+    if (swimlaneId && REPLAYED_EVENT_TYPES.has(eventType)) {
       const position: ConversationEventPosition = {
         incarnation: this.incarnation,
-        sequence: (this.sequenceBySession.get(piSessionId) ?? 0) + 1,
+        sequence: (this.sequenceBySwimlane.get(swimlaneId) ?? 0) + 1,
       };
-      this.sequenceBySession.set(piSessionId, position.sequence);
-      if (historyCommit) this.historySequenceBySession.set(piSessionId, position.sequence);
+      this.sequenceBySwimlane.set(swimlaneId, position.sequence);
+      if (historyCommit) this.historySequenceBySwimlane.set(swimlaneId, position.sequence);
       published = { ...payload, position };
-      this.replayEvents.push({ piSessionId, payload: published });
+      this.replayEvents.push({ swimlaneId, payload: published });
       if (this.replayEvents.length - this.replayStart > REPLAY_LIMIT) this.replayStart += 1;
       if (this.replayStart >= REPLAY_LIMIT) {
         this.replayEvents = this.replayEvents.slice(this.replayStart);
@@ -169,12 +166,14 @@ export class WebSocketHub {
     }
     const frame = encodeFrame(JSON.stringify(published));
     for (const client of this.clients.values()) {
-      if (!piSessionId) {
+      if (!swimlaneId || eventType === "swimlanes_changed") {
         this.safeWrite(client, frame);
         continue;
       }
       if (client.subscriptions.size === 0) continue;
-      const filter = client.subscriptions.get("*") ?? client.subscriptions.get(piSessionId);
+      const filter = client.subscriptions.has("*")
+        ? client.subscriptions.get("*")
+        : client.subscriptions.get(swimlaneId);
       if (filter === undefined) continue;
       if (filter === null || filter.has(eventType)) {
         this.safeWrite(client, frame);
@@ -192,23 +191,23 @@ export class WebSocketHub {
 
   subscribeClient(
     clientId: string,
-    piSessionId: string,
+    swimlaneId: string,
     eventTypes?: string[],
     after?: ConversationEventPosition,
   ): void {
     const client = this.clients.get(clientId);
     if (!client) return;
     const filter = eventTypes ? new Set(eventTypes) : null;
-    if (piSessionId === "*") {
-      client.subscriptions.set(piSessionId, filter);
-      this.send(clientId, { type: "subscribed", piSessionId });
+    if (swimlaneId === "*") {
+      client.subscriptions.set(swimlaneId, filter);
+      this.send(clientId, { type: "subscribed", swimlaneId });
       return;
     }
 
-    const currentSequence = this.sequenceBySession.get(piSessionId) ?? 0;
+    const currentSequence = this.sequenceBySwimlane.get(swimlaneId) ?? 0;
     const available = this.replayEvents
       .slice(this.replayStart)
-      .filter((event) => event.piSessionId === piSessionId);
+      .filter((event) => event.swimlaneId === swimlaneId);
     const oldestSequence = available[0]?.payload.position?.sequence ?? currentSequence + 1;
     const resumeSequence = after?.sequence ?? oldestSequence - 1;
     const reason = after
@@ -223,27 +222,27 @@ export class WebSocketHub {
     if (reason) {
       this.send(clientId, {
         type: "conversation_reset",
-        piSessionId,
+        swimlaneId,
         position: { incarnation: this.incarnation, sequence: currentSequence },
         reason,
       });
       return;
     }
 
-    client.subscriptions.set(piSessionId, filter);
+    client.subscriptions.set(swimlaneId, filter);
     for (const event of available) {
       if ((event.payload.position?.sequence ?? 0) <= resumeSequence) continue;
       if (filter && !filter.has(event.payload.type)) continue;
       this.safeWrite(client, encodeFrame(JSON.stringify(event.payload)));
     }
-    const snapshot = this.conversationSnapshotProviders.get(piSessionId)?.();
+    const snapshot = this.conversationSnapshotProviders.get(swimlaneId)?.();
     if (snapshot && (!filter || filter.has(snapshot.type))) this.send(clientId, snapshot);
-    this.send(clientId, { type: "subscribed", piSessionId });
+    this.send(clientId, { type: "subscribed", swimlaneId });
   }
 
-  unsubscribeClient(clientId: string, piSessionId: string): void {
+  unsubscribeClient(clientId: string, swimlaneId: string): void {
     const client = this.clients.get(clientId);
-    if (client) client.subscriptions.delete(piSessionId);
+    if (client) client.subscriptions.delete(swimlaneId);
   }
 
   send(clientId: string, payload: ControlSurfaceWebSocketServerEvent): void {

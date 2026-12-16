@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { CopyIcon, SettingsIcon } from "lucide-react";
@@ -15,7 +15,7 @@ import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { parsePanelLayout, useUserConfig } from "@/hooks/use-user-config";
 import { useWhyDidYouRender } from "@/hooks/use-why-did-you-render";
 import { statusQueryOptions, surfaceTimelineInfiniteQueryOptions } from "@/lib/queries";
-import type { ChatTimelineItem, ImageAttachment, StatusResponse } from "@/lib/types";
+import type { ChatTimelineItem, ImageAttachment } from "@/lib/types";
 
 const rootApi = getRouteApi("__root__");
 
@@ -33,9 +33,9 @@ type SurfaceEntry = {
   timestamp: string;
   content: string;
   images?: ImageAttachment[];
-  streamId?: string;
-  streamName?: string;
-} & ({ kind: "inbound"; source: "web" | "whatsapp" } | { kind: "streams-response" });
+  swimlaneId?: string;
+  swimlaneName?: string;
+} & ({ kind: "inbound"; source: "web" | "whatsapp" } | { kind: "swimlane-response" });
 
 function timelineToEntries(timeline: ChatTimelineItem[]): SurfaceEntry[] {
   const out: SurfaceEntry[] = [];
@@ -52,18 +52,18 @@ function timelineToEntries(timeline: ChatTimelineItem[]): SurfaceEntry[] {
         source,
         content: item.content,
         images: item.images,
-        streamId: item.streamId,
-        streamName: item.streamName,
+        swimlaneId: item.swimlaneId,
+        swimlaneName: item.swimlaneName,
       });
     } else if (item.role === "assistant") {
       out.push({
         id: item.id,
         timestamp: item.createdAt,
-        kind: "streams-response",
+        kind: "swimlane-response",
         content: item.content,
         images: item.images,
-        streamId: item.streamId,
-        streamName: item.streamName,
+        swimlaneId: item.swimlaneId,
+        swimlaneName: item.swimlaneName,
       });
     }
   }
@@ -83,28 +83,27 @@ function formatTime(iso: string): string {
   }
 }
 
-function StreamBadge({ streamId, streamName }: { streamId?: string; streamName?: string }) {
-  useWhyDidYouRender?.("StreamBadge", {});
-  const queryClient = useQueryClient();
-  if (!streamName) return null;
-
-  let piSessionId: string | undefined;
-  if (streamId) {
-    const status = queryClient.getQueryData<StatusResponse>(["status"]);
-    piSessionId = status?.streams?.find((s) => s.id === streamId)?.piSessionId ?? undefined;
-  }
+function SwimlaneBadge({
+  swimlaneId,
+  swimlaneName,
+}: {
+  swimlaneId?: string;
+  swimlaneName?: string;
+}) {
+  useWhyDidYouRender?.("SwimlaneBadge", {});
+  if (!swimlaneName) return null;
 
   const cls =
     "mb-1 inline-block rounded bg-status-info-muted px-1.5 py-0.5 text-[10px] font-medium text-text-pop";
-  if (!piSessionId) return <span className={cls}>{streamName}</span>;
+  if (!swimlaneId) return <span className={cls}>{swimlaneName}</span>;
 
   return (
     <Link
-      to="/streams/$piSessionId"
-      params={{ piSessionId }}
+      to="/$id"
+      params={{ id: swimlaneId }}
       className={`${cls} cursor-pointer transition-colors hover:bg-background-hover`}
     >
-      {streamName}
+      {swimlaneName}
     </Link>
   );
 }
@@ -196,7 +195,7 @@ function EntryRow({
             : "border-border-muted bg-background-muted"
         }`}
       >
-        <StreamBadge streamId={entry.streamId} streamName={entry.streamName} />
+        <SwimlaneBadge swimlaneId={entry.swimlaneId} swimlaneName={entry.swimlaneName} />
         <div className="relative">
           <div
             ref={contentRef}
@@ -342,7 +341,7 @@ export function Surface() {
     <div className="flex flex-col h-full">
       <div className="flex items-center justify-between px-6 py-1.5 border-b border-border shrink-0">
         <div>
-          <h1 className="text-sm font-semibold text-text">Surface</h1>
+          <h1 className="text-sm font-semibold text-text">Inbox</h1>
           <p className="text-[10px] text-text-muted">Highlights from all swimlanes</p>
         </div>
         <div className="flex items-center gap-2">

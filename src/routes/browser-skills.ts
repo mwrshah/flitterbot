@@ -8,7 +8,7 @@ export function handleBrowserSkillsRoute(
   _req: http.IncomingMessage,
   res: http.ServerResponse,
 ) {
-  const defaultPi = runtime.sessionManager.getDefault();
+  const defaultPi = runtime.swimlaneManager.getDefault();
   const session = defaultPi?.runtime?.session;
   if (!session) {
     return sendJson(res, 503, { ok: false, error: "Pi session not ready" });

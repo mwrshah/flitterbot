@@ -16,16 +16,16 @@ import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { useWhyDidYouRender } from "@/hooks/use-why-did-you-render";
 import {
   DUE_TASKS_QUERY_KEY,
-  streamsDiffQueryOptions,
-  streamsDownstreamSessionsQueryOptions,
-  streamsWorktreeQueryOptions,
+  swimlanesDiffQueryOptions,
+  swimlanesDownstreamSessionsQueryOptions,
+  swimlanesWorktreeQueryOptions,
 } from "@/lib/queries";
 import { useShortcutBindingLabel, useShortcuts } from "@/lib/shortcuts";
-import type { DownstreamSessionItem, PiSessionStatus } from "@/lib/types";
+import type { DownstreamSessionItem, SwimlaneStatus } from "@/lib/types";
 import { getTmuxAttachShortcutActionId } from "../../../src/shortcuts/catalog.ts";
 
 function piStatusBanner(
-  status: PiSessionStatus | undefined,
+  status: SwimlaneStatus | undefined,
 ): { label: string; colorClass: string } | null {
   switch (status) {
     case "active":
@@ -43,8 +43,8 @@ function piStatusBanner(
         label: "Idle",
         colorClass: "bg-status-waiting-muted text-status-waiting",
       };
-    case "ended":
-      return { label: "Ended", colorClass: "bg-status-ended-muted text-status-ended" };
+    case "closed":
+      return { label: "Closed", colorClass: "bg-status-ended-muted text-status-ended" };
     case "crashed":
       return {
         label: "Crashed",
@@ -69,7 +69,7 @@ function statusDotColor(status: DownstreamSessionItem["status"]): string {
 }
 
 function sessionDescription(session: DownstreamSessionItem): string {
-  return session.taskDescription ?? session.project ?? session.streamName ?? "no swimlane";
+  return session.taskDescription ?? session.project ?? session.swimlaneName ?? "no swimlane";
 }
 
 function CopyShortcutHint({ label, copied }: { label: string | undefined; copied: boolean }) {
@@ -109,19 +109,19 @@ function ActiveSessionTmuxCopy({
 }
 
 export const DownstreamSessionsPanel = memo(function DownstreamSessionsPanel({
-  piSessionId,
-  piSessionStatus,
+  swimlaneId,
+  swimlaneStatus,
   showSettings = false,
   showDueTasks = false,
 }: {
-  piSessionId: string | undefined;
-  piSessionStatus?: PiSessionStatus;
+  swimlaneId: string | undefined;
+  swimlaneStatus?: SwimlaneStatus;
   showSettings?: boolean;
   showDueTasks?: boolean;
 }) {
   useWhyDidYouRender?.("DownstreamSessionsPanel", {
-    piSessionId,
-    piSessionStatus,
+    swimlaneId,
+    swimlaneStatus,
     showSettings,
     showDueTasks,
   });
@@ -130,10 +130,10 @@ export const DownstreamSessionsPanel = memo(function DownstreamSessionsPanel({
   const [panelView, setPanelView] = useState<"info" | "diff">("info");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
-  const statusBanner = piStatusBanner(piSessionStatus);
+  const statusBanner = piStatusBanner(swimlaneStatus);
 
   const { data, isPending, isError } = useQuery(
-    streamsDownstreamSessionsQueryOptions(piSessionId ?? "", !showDueTasks),
+    swimlanesDownstreamSessionsQueryOptions(swimlaneId ?? "", !showDueTasks),
   );
 
   const shortcutOwningSessionIds = useMemo(() => {
@@ -146,12 +146,12 @@ export const DownstreamSessionsPanel = memo(function DownstreamSessionsPanel({
     return new Set(owners.values());
   }, [data]);
 
-  const worktreeQuery = useQuery(streamsWorktreeQueryOptions(piSessionId ?? ""));
+  const worktreeQuery = useQuery(swimlanesWorktreeQueryOptions(swimlaneId ?? ""));
   const worktree = worktreeQuery.data;
   const hasWorktree = !!worktree?.worktreePath;
   const showDiff = panelView === "diff";
 
-  const diffQuery = useQuery(streamsDiffQueryOptions(piSessionId ?? "", showDiff && hasWorktree));
+  const diffQuery = useQuery(swimlanesDiffQueryOptions(swimlaneId ?? "", showDiff && hasWorktree));
 
   const currentWorktreePath = worktree?.worktreePath ?? null;
   const currentRepoPath = worktree?.repoPath ?? null;
@@ -249,7 +249,7 @@ export const DownstreamSessionsPanel = memo(function DownstreamSessionsPanel({
     return files;
   }, [diffQuery.data]);
 
-  if (!piSessionId) {
+  if (!swimlaneId) {
     return (
       <div className="flex flex-col h-full bg-background">
         <p className="px-4 pt-3 pb-2 text-[10px] uppercase tracking-wider text-text-muted font-medium">

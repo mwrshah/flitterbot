@@ -7,7 +7,7 @@ import {
   STREAM_SHORTCUT_SLOTS,
 } from "../../../src/shortcuts/catalog.ts";
 import { useCreateSwimlane } from "./use-create-swimlane";
-import { getLastStreamPath, useLastStreamPath } from "./use-last-stream-path.ts";
+import { getLastSwimlanePath, useLastSwimlanePath } from "./use-last-swimlane-path.ts";
 import { useShortcutScroller } from "./use-shortcut-scroller";
 
 type ScrollMode = "half-up" | "half-down" | "full-up" | "full-down" | "small-up" | "small-down";
@@ -25,10 +25,10 @@ function hasScrollContainer() {
   return Boolean(resolveShortcutScrollContainer());
 }
 
-export function useGlobalShortcuts({ streamPaths = [] }: { streamPaths?: string[] } = {}) {
+export function useGlobalShortcuts({ swimlanePaths = [] }: { swimlanePaths?: string[] } = {}) {
   const navigate = useNavigate();
   const createSwimlaneMutation = useCreateSwimlane();
-  useLastStreamPath();
+  useLastSwimlanePath();
   const scroller = useShortcutScroller();
 
   function scrollByPage(mode: ScrollMode) {
@@ -42,8 +42,8 @@ export function useGlobalShortcuts({ streamPaths = [] }: { streamPaths?: string[
   }
 
   const handlers: ShortcutActionHandlers = {
-    "nav.surface": { run: () => navigate({ to: "/" }) },
-    "nav.last-stream": { run: () => navigate({ to: getLastStreamPath() }) },
+    "nav.surface": { run: () => navigate({ to: "/inbox" }) },
+    "nav.last-stream": { run: () => navigate({ to: getLastSwimlanePath() }) },
     "swimlane.create": {
       enabled: !createSwimlaneMutation.isPending,
       run: () => createSwimlaneMutation.mutate(),
@@ -92,9 +92,9 @@ export function useGlobalShortcuts({ streamPaths = [] }: { streamPaths?: string[
 
   for (const slot of STREAM_SHORTCUT_SLOTS) {
     handlers[getStreamSlotShortcutActionId(slot)] = {
-      enabled: Boolean(streamPaths[slot - 1]),
+      enabled: Boolean(swimlanePaths[slot - 1]),
       run: () => {
-        const to = streamPaths[slot - 1];
+        const to = swimlanePaths[slot - 1];
         if (to) navigate({ to });
       },
     };

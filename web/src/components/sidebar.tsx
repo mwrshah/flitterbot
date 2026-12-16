@@ -2,7 +2,7 @@ import { Button as ButtonPrimitive } from "@base-ui/react/button";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, Link, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { cn } from "cn";
-import { PinIcon, PinOffIcon, PlusIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronUpIcon, PinIcon, PinOffIcon, PlusIcon } from "lucide-react";
 import {
   type MouseEvent,
   memo,
@@ -30,19 +30,20 @@ import {
 } from "@/components/ui/context-menu";
 import { useModifierLabel } from "@/hooks/platform";
 import { useCreateSwimlane } from "@/hooks/use-create-swimlane";
-import { useLastStreamPath } from "@/hooks/use-last-stream-path";
-import { useReopenStream } from "@/hooks/use-reopen-stream";
+import { useLastSwimlanePath } from "@/hooks/use-last-swimlane-path";
+import { useReopenSwimlane } from "@/hooks/use-reopen-swimlane";
 import { useWhyDidYouRender } from "@/hooks/use-why-did-you-render";
 import { sessionSearchQueryOptions, statusQueryOptions } from "@/lib/queries";
 import { useShortcutBindingLabel, useShortcuts } from "@/lib/shortcuts";
 import { projectSidebarRows } from "@/lib/sidebar-search";
-import { getStreamRecoveryKind, type StreamRecoveryKind } from "@/lib/stream-recovery";
-import { getStreamShortcutTargets } from "@/lib/stream-route-targets";
+import { groupSwimlanes, projectRelativeMove, swimlaneOrderGroup } from "@/lib/swimlane-ordering";
+import { getSwimlaneRecoveryKind, type SwimlaneRecoveryKind } from "@/lib/swimlane-recovery";
+import { getSwimlaneShortcutTargets } from "@/lib/swimlane-route-targets";
 import { handleTextInputKeyDown } from "@/lib/text-input";
-import type { PiSessionStatus, StreamSummary } from "@/lib/types";
+import type { SwimlaneStatus, SwimlaneSummary } from "@/lib/types";
 import { getStreamSlotShortcutActionId } from "../../../src/shortcuts/catalog.ts";
 
-function piStatusDotClass(status: PiSessionStatus | undefined): string {
+function piStatusDotClass(status: SwimlaneStatus | undefined): string {
   switch (status) {
     case "active":
       return "bg-status-active";
@@ -72,7 +73,7 @@ function NavItem({
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
-  const active = to === "/" ? pathname === "/" : pathname.startsWith(to);
+  const active = pathname === to;
 
   return (
     <Link
@@ -91,7 +92,7 @@ function NavItem({
   );
 }
 
-function StreamContextMenu({
+function SwimlaneContextMenu({
   name,
   pinned,
   disabled,
@@ -112,7 +113,7 @@ function StreamContextMenu({
   onClose?: () => void;
   renderTrigger: (label: ReactNode) => ReactElement;
 }) {
-  useWhyDidYouRender?.("StreamContextMenu", {});
+  useWhyDidYouRender?.("SwimlaneContextMenu", {});
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(name);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -206,24 +207,13 @@ function StreamContextMenu({
   );
 }
 
-type SidebarSwimlaneRow =
-  | {
-      key: "default";
-      kind: "default";
-      section: "open";
-      name: "flitterbot";
-      piSessionId: string;
-    }
-  | {
-      key: string;
-      kind: "stream";
-      section: "open" | "closed";
-      name: string;
-      piSessionId?: string;
-      stream: StreamSummary;
-    };
-
-type PickerCandidate = SidebarSwimlaneRow & { piSessionId: string };
+type SidebarSwimlaneRow = {
+  section: "open" | "closed";
+  primary: boolean;
+  name: string;
+  swimlaneId: string;
+  swimlane: SwimlaneSummary;
+};
 
 type PickerCursor = {
   originPath?: string;
@@ -243,37 +233,34 @@ function getAdjacentPickerIndex(current: number, direction: 1 | -1, length: numb
   return next;
 }
 
-function getPiSessionId(pathname: string): string | undefined {
-  return pathname.startsWith("/streams/") ? pathname.split("/")[2] : undefined;
-}
-
-type PinStream = (variables: { streamId: string; pinned: boolean }) => void;
-type RenameStream = (variables: { streamId: string; name: string }) => void;
-type ReopenStream = (variables: { streamId: string; recoveryKind: StreamRecoveryKind }) => void;
-type CloseStream = (streamId: string) => void;
+type PinSwimlane = (variables: { swimlaneId: string; pinned: boolean }) => void;
+type RenameSwimlane = (variables: { swimlaneId: string; name: string }) => void;
+type ReopenSwimlane = (variables: {
+  swimlaneId: string;
+  recoveryKind: SwimlaneRecoveryKind;
+}) => void;
+type CloseSwimlane = (swimlaneId: string) => void;
 
 const SwimlaneRow = memo(function SwimlaneRow({
   row,
   active,
-  defaultBusy,
   shortcut,
   actionsDisabled,
   onLinkClick,
-  pinStream,
-  renameStream,
-  reopenStream,
-  closeStream,
+  pinSwimlane,
+  renameSwimlane,
+  reopenSwimlane,
+  closeSwimlane,
 }: {
   row: SidebarSwimlaneRow;
   active: boolean;
-  defaultBusy: boolean;
   shortcut?: number | null;
   actionsDisabled: boolean;
   onLinkClick: (event: MouseEvent<HTMLAnchorElement>) => void;
-  pinStream: PinStream;
-  renameStream: RenameStream;
-  reopenStream: ReopenStream;
-  closeStream: CloseStream;
+  pinSwimlane: PinSwimlane;
+  renameSwimlane: RenameSwimlane;
+  reopenSwimlane: ReopenSwimlane;
+  closeSwimlane: CloseSwimlane;
 }) {
   useWhyDidYouRender?.("SwimlaneRow", {});
   const modifierLabel = useModifierLabel();
@@ -281,93 +268,35 @@ const SwimlaneRow = memo(function SwimlaneRow({
     shortcut ? getStreamSlotShortcutActionId(shortcut) : undefined,
     { compact: true, altLabel: modifierLabel },
   );
-  if (row.kind === "default") {
-    return (
-      <StreamContextMenu
-        name={row.name}
-        disabled={actionsDisabled}
-        renderTrigger={() => (
-          <Link
-            to="/streams/$piSessionId"
-            params={{ piSessionId: row.piSessionId }}
-            onClick={onLinkClick}
-            data-search-key={row.key}
-            className={cn(
-              "group flex items-center gap-2 px-2 py-1.5 rounded-md text-sm transition-colors",
-              pickerSelectedRowClass,
-              active
-                ? "bg-background-selected text-text"
-                : "text-text-muted hover:bg-background-hover hover:text-text data-popup-open:bg-background-hover data-popup-open:text-text",
-            )}
-          >
-            <span
-              className={cn(
-                "shrink-0 size-2 rounded-full",
-                defaultBusy ? "bg-status-active" : "bg-status-ended",
-              )}
-            />
-            <span className="truncate flex-1">{row.name}</span>
-            {shortcutLabel && (
-              <ShortcutHint label={shortcutLabel} variant="compact" className="ml-2 shrink-0" />
-            )}
-          </Link>
-        )}
-      />
-    );
-  }
-
-  const stream = row.stream;
-  const recoveryKind = getStreamRecoveryKind(stream);
+  const swimlane = row.swimlane;
+  const pinned = !row.primary && swimlane.pinned;
+  const recoveryKind = getSwimlaneRecoveryKind(swimlane);
   const onReopen = recoveryKind
-    ? () => reopenStream({ streamId: stream.id, recoveryKind })
+    ? () => reopenSwimlane({ swimlaneId: swimlane.id, recoveryKind })
     : undefined;
   const menuProps = {
-    name: stream.name,
-    pinned: stream.pinned,
+    name: swimlane.name,
+    pinned,
     disabled: actionsDisabled,
-    onTogglePinned: () => pinStream({ streamId: stream.id, pinned: !stream.pinned }),
-    onRename: (name: string) => renameStream({ streamId: stream.id, name }),
+    onTogglePinned: row.primary
+      ? undefined
+      : () => pinSwimlane({ swimlaneId: swimlane.id, pinned: !pinned }),
+    onRename: (name: string) => renameSwimlane({ swimlaneId: swimlane.id, name }),
     onReopen,
     reopenLabel: recoveryKind === "dead" ? ("Recover" as const) : ("Reopen" as const),
   };
 
-  if (!row.piSessionId) {
-    return (
-      <StreamContextMenu
-        {...menuProps}
-        onClose={() => closeStream(stream.id)}
-        renderTrigger={(label) => (
-          <div className="group flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-text-muted">
-            <span className="shrink-0 size-2 rounded-full bg-status-ended" />
-            {label}
-            {stream.pinned && (
-              <button
-                type="button"
-                aria-label="Unpin swimlane"
-                className="group/pin ml-auto mr-0.5 hidden size-3 shrink-0 items-center justify-center text-text-muted hover:text-text group-hover:flex"
-                onClick={() => pinStream({ streamId: stream.id, pinned: false })}
-              >
-                <PinIcon className="size-3 group-hover/pin:hidden" />
-                <PinOffIcon className="hidden size-3 group-hover/pin:block" />
-              </button>
-            )}
-          </div>
-        )}
-      />
-    );
-  }
-
-  const piSessionId = row.piSessionId;
+  const swimlaneId = row.swimlaneId;
   if (row.section === "closed") {
     return (
-      <StreamContextMenu
+      <SwimlaneContextMenu
         {...menuProps}
         renderTrigger={(label) => (
           <Link
-            to="/streams/$piSessionId"
-            params={{ piSessionId }}
+            to="/$id"
+            params={{ id: swimlaneId }}
             onClick={onLinkClick}
-            data-search-key={row.key}
+            data-search-key={row.swimlaneId}
             className={cn(
               "group flex items-center justify-between px-2 py-1.5 rounded-md text-sm transition-colors",
               pickerSelectedRowClass,
@@ -377,7 +306,7 @@ const SwimlaneRow = memo(function SwimlaneRow({
             )}
           >
             {label}
-            {stream.pinned && (
+            {pinned && (
               <button
                 type="button"
                 aria-label="Unpin swimlane"
@@ -385,7 +314,7 @@ const SwimlaneRow = memo(function SwimlaneRow({
                 onClick={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
-                  pinStream({ streamId: stream.id, pinned: false });
+                  pinSwimlane({ swimlaneId: swimlane.id, pinned: false });
                 }}
               >
                 <PinIcon className="size-3 group-hover/pin:hidden" />
@@ -399,15 +328,15 @@ const SwimlaneRow = memo(function SwimlaneRow({
   }
 
   return (
-    <StreamContextMenu
+    <SwimlaneContextMenu
       {...menuProps}
-      onClose={() => closeStream(stream.id)}
+      onClose={row.primary ? undefined : () => closeSwimlane(swimlane.id)}
       renderTrigger={(label) => (
         <Link
-          to="/streams/$piSessionId"
-          params={{ piSessionId }}
+          to="/$id"
+          params={{ id: swimlaneId }}
           onClick={onLinkClick}
-          data-search-key={row.key}
+          data-search-key={row.swimlaneId}
           className={cn(
             "group flex items-center gap-2 px-2 py-1.5 rounded-md text-sm transition-colors",
             pickerSelectedRowClass,
@@ -417,10 +346,17 @@ const SwimlaneRow = memo(function SwimlaneRow({
           )}
         >
           <span
-            className={cn("shrink-0 size-2 rounded-full", piStatusDotClass(stream.piSessionStatus))}
+            className={cn(
+              "shrink-0 size-2 rounded-full",
+              row.primary
+                ? swimlane.busy
+                  ? "bg-status-active"
+                  : "bg-status-ended"
+                : piStatusDotClass(swimlane.status),
+            )}
           />
           {label}
-          {shortcutLabel && stream.pinned ? (
+          {shortcutLabel && pinned ? (
             <span className="relative ml-2 shrink-0">
               <ShortcutHint
                 label={shortcutLabel}
@@ -434,7 +370,7 @@ const SwimlaneRow = memo(function SwimlaneRow({
                 onClick={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
-                  pinStream({ streamId: stream.id, pinned: false });
+                  pinSwimlane({ swimlaneId: swimlane.id, pinned: false });
                 }}
               >
                 <PinIcon className="size-3 group-hover/pin:hidden" />
@@ -446,7 +382,7 @@ const SwimlaneRow = memo(function SwimlaneRow({
               {shortcutLabel && (
                 <ShortcutHint label={shortcutLabel} variant="compact" className="ml-2 shrink-0" />
               )}
-              {stream.pinned && (
+              {pinned && (
                 <button
                   type="button"
                   aria-label="Unpin swimlane"
@@ -454,7 +390,7 @@ const SwimlaneRow = memo(function SwimlaneRow({
                   onClick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
-                    pinStream({ streamId: stream.id, pinned: false });
+                    pinSwimlane({ swimlaneId: swimlane.id, pinned: false });
                   }}
                 >
                   <PinIcon className="size-3 group-hover/pin:hidden" />
@@ -506,52 +442,96 @@ const SwimlaneRows = memo(function SwimlaneRows({
   closedRows,
   pinnedClosedRows,
   emptyQuery,
-  currentPiSessionId,
-  defaultRouteActive,
-  defaultBusy,
-  defaultShortcut,
-  streamShortcuts,
+  currentSwimlaneId,
+  swimlaneShortcuts,
+  searching,
   actionsDisabled,
   onLinkClick,
-  pinStream,
-  renameStream,
-  reopenStream,
-  closeStream,
+  pinSwimlane,
+  renameSwimlane,
+  reopenSwimlane,
+  closeSwimlane,
 }: {
   openRows: readonly SidebarSwimlaneRow[];
   closedRows: readonly SidebarSwimlaneRow[];
   pinnedClosedRows: readonly SidebarSwimlaneRow[];
   emptyQuery?: string;
-  currentPiSessionId?: string;
-  defaultRouteActive: boolean;
-  defaultBusy: boolean;
-  defaultShortcut: number | null;
-  streamShortcuts: ReadonlyMap<string, number>;
+  currentSwimlaneId?: string;
+  searching: boolean;
+  swimlaneShortcuts: ReadonlyMap<string, number>;
   actionsDisabled: boolean;
   onLinkClick: (event: MouseEvent<HTMLAnchorElement>) => void;
-  pinStream: PinStream;
-  renameStream: RenameStream;
-  reopenStream: ReopenStream;
-  closeStream: CloseStream;
+  pinSwimlane: PinSwimlane;
+  renameSwimlane: RenameSwimlane;
+  reopenSwimlane: ReopenSwimlane;
+  closeSwimlane: CloseSwimlane;
 }) {
   useWhyDidYouRender?.("SwimlaneRows", {});
-  const renderRow = (row: SidebarSwimlaneRow) => (
-    <SwimlaneRow
-      key={row.key}
-      row={row}
-      active={
-        currentPiSessionId === row.piSessionId || (row.kind === "default" && defaultRouteActive)
-      }
-      defaultBusy={row.kind === "default" && defaultBusy}
-      shortcut={row.kind === "default" ? defaultShortcut : streamShortcuts.get(row.stream.id)}
-      actionsDisabled={actionsDisabled}
-      onLinkClick={onLinkClick}
-      pinStream={pinStream}
-      renameStream={renameStream}
-      reopenStream={reopenStream}
-      closeStream={closeStream}
-    />
+  const { apiClient } = getRouteApi("__root__").useRouteContext();
+  const queryClient = useQueryClient();
+  const move = useMutation({
+    mutationFn: ({ swimlaneId, beforeId }: { swimlaneId: string; beforeId: string | null }) =>
+      apiClient.moveSwimlane(swimlaneId, beforeId),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["status"] }),
+    onError: (error) => toast.error(`Failed to move swimlane: ${error.message}`),
+  });
+  const groups = groupSwimlanes(
+    [...openRows, ...closedRows, ...pinnedClosedRows].flatMap((row) =>
+      searching || row.primary || row.swimlane.userId === undefined ? [] : [row.swimlane],
+    ),
   );
+
+  const renderRow = (row: SidebarSwimlaneRow) => {
+    const group = groups[swimlaneOrderGroup(row.swimlane)] ?? [];
+    const index = group.findIndex((lane) => lane.id === row.swimlaneId);
+    const moveButton = (direction: "up" | "down") => {
+      const neighbor = group[index + (direction === "up" ? -1 : 1)];
+      const Icon = direction === "up" ? ChevronUpIcon : ChevronDownIcon;
+      return (
+        <button
+          type="button"
+          aria-label={`Move ${row.name} ${direction}`}
+          disabled={!neighbor}
+          aria-disabled={actionsDisabled || move.isPending || !neighbor}
+          className="flex size-6 items-center justify-center rounded text-text-muted hover:bg-background-hover hover:text-text disabled:opacity-30 focus-visible:ring-2 focus-visible:ring-border-pop"
+          onClick={() => {
+            if (!neighbor || actionsDisabled || move.isPending) return;
+            const target = projectRelativeMove(
+              group.map(({ id }) => id),
+              row.swimlaneId,
+              neighbor.id,
+            );
+            if (target) move.mutate({ swimlaneId: row.swimlaneId, beforeId: target.beforeId });
+          }}
+        >
+          <Icon className="size-4" />
+        </button>
+      );
+    };
+    return (
+      <div key={row.swimlaneId} className="group/row flex items-center">
+        <div className="min-w-0 flex-1">
+          <SwimlaneRow
+            row={row}
+            active={currentSwimlaneId === row.swimlaneId}
+            shortcut={swimlaneShortcuts.get(row.swimlaneId)}
+            actionsDisabled={actionsDisabled || move.isPending}
+            onLinkClick={onLinkClick}
+            pinSwimlane={pinSwimlane}
+            renameSwimlane={renameSwimlane}
+            reopenSwimlane={reopenSwimlane}
+            closeSwimlane={closeSwimlane}
+          />
+        </div>
+        {index >= 0 && group.length > 1 && (
+          <div className="flex shrink-0 group-hover/row:opacity-100 focus-within:opacity-100 [@media(hover:hover)]:opacity-0">
+            {moveButton("up")}
+            {moveButton("down")}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <>
@@ -604,9 +584,11 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
   const swimlaneListRef = useRef<HTMLDivElement>(null);
   const liveRegionRef = useRef<HTMLSpanElement>(null);
   const pickerCursorRef = useRef<PickerCursor>({ selectedElement: null });
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const currentSwimlaneId = useRouterState({
+    select: (state) => state.matches.find((match) => match.routeId === "/$id")?.params.id,
+  });
   const setPickerSelection = useCallback(
-    (candidates: readonly PickerCandidate[] = [], index = -1, deferDomUpdate = false) => {
+    (candidates: readonly SidebarSwimlaneRow[] = [], index = -1, deferDomUpdate = false) => {
       const cursor = pickerCursorRef.current;
       if (cursor.scrollFrame !== undefined) cancelAnimationFrame(cursor.scrollFrame);
       cursor.selectedElement?.removeAttribute("data-search-selected");
@@ -614,12 +596,12 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
       cursor.selectedElement = null;
 
       const candidate = candidates[index];
-      cursor.selectedKey = index === -1 ? null : candidate?.key;
+      cursor.selectedKey = index === -1 ? null : candidate?.swimlaneId;
       if (liveRegionRef.current) liveRegionRef.current.textContent = "";
       if (!candidate || deferDomUpdate) return;
 
       const element = swimlaneListRef.current?.querySelector<HTMLElement>(
-        `[data-search-key="${CSS.escape(candidate.key)}"]`,
+        `[data-search-key="${CSS.escape(candidate.swimlaneId)}"]`,
       );
       if (!element) return;
 
@@ -638,7 +620,7 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
     [],
   );
   const selectPickerIndex = useCallback(
-    (candidates: readonly PickerCandidate[], index: number, deferDomUpdate = false) => {
+    (candidates: readonly SidebarSwimlaneRow[], index: number, deferDomUpdate = false) => {
       const input = searchInputRef.current;
       input?.removeAttribute("data-search-selected");
       setPickerSelection(candidates, index, deferDomUpdate);
@@ -711,17 +693,17 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
   const sessionMatchCounts = useMemo(
     () =>
       new Map(
-        sessionSearchQuery.data?.matches.map(({ piSessionId, matchCount }) => [
-          piSessionId,
+        sessionSearchQuery.data?.matches.map(({ swimlaneId, matchCount }) => [
+          swimlaneId,
           matchCount,
         ]) ?? [],
       ),
     [sessionSearchQuery.data],
   );
 
-  const pinStreamMutation = useMutation({
-    mutationFn: ({ streamId, pinned }: { streamId: string; pinned: boolean }) =>
-      apiClient.setStreamPinned(streamId, pinned),
+  const pinSwimlaneMutation = useMutation({
+    mutationFn: ({ swimlaneId, pinned }: { swimlaneId: string; pinned: boolean }) =>
+      apiClient.setSwimlanePinned(swimlaneId, pinned),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["status"] });
     },
@@ -732,9 +714,9 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
     },
   });
 
-  const renameStreamMutation = useMutation({
-    mutationFn: ({ streamId, name }: { streamId: string; name: string }) =>
-      apiClient.setStreamName(streamId, name),
+  const renameSwimlaneMutation = useMutation({
+    mutationFn: ({ swimlaneId, name }: { swimlaneId: string; name: string }) =>
+      apiClient.setSwimlaneName(swimlaneId, name),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["status"] });
     },
@@ -746,7 +728,7 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
   });
 
   const closeSwimlaneMutation = useMutation({
-    mutationFn: (streamId: string) => apiClient.closeSwimlane(streamId),
+    mutationFn: (swimlaneId: string) => apiClient.closeSwimlane(swimlaneId),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["status"] });
     },
@@ -758,60 +740,34 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
   });
 
   const createSwimlaneMutation = useCreateSwimlane();
-  const reopenStreamMutation = useReopenStream();
+  const reopenSwimlaneMutation = useReopenSwimlane();
 
   const status = statusQuery.data;
-  const defaultPiSessionId = status?.piAgent?.default?.piSessionId;
-  const allStreams = status?.streams;
-  const { allRows, allSearchCandidates, defaultShortcut, streamShortcuts } = useMemo(() => {
-    const openRows: SidebarSwimlaneRow[] = [];
-    if (defaultPiSessionId) {
-      openRows.push({
-        key: "default",
-        kind: "default",
-        section: "open",
-        name: "flitterbot",
-        piSessionId: defaultPiSessionId,
-      });
-    }
-
-    const closedRows: SidebarSwimlaneRow[] = [];
-    const pinnedClosedRows: SidebarSwimlaneRow[] = [];
-    for (const stream of allStreams ?? []) {
-      if (stream.status === "open") {
-        openRows.push({
-          key: `stream-${stream.id}`,
-          kind: "stream",
-          section: "open",
-          name: stream.name,
-          piSessionId: stream.piSessionId,
-          stream,
-        });
-      } else if (stream.status === "closed" && stream.piSessionId) {
-        const row: SidebarSwimlaneRow = {
-          key: `stream-${stream.id}`,
-          kind: "stream",
-          section: "closed",
-          name: stream.name,
-          piSessionId: stream.piSessionId,
-          stream,
-        };
-        (stream.pinned ? pinnedClosedRows : closedRows).push(row);
-      }
-    }
-
-    const allRows = [...openRows, ...closedRows, ...pinnedClosedRows];
-    const allSearchCandidates = allRows.filter((row): row is PickerCandidate => !!row.piSessionId);
-    const shortcutTargets = getStreamShortcutTargets(defaultPiSessionId, allStreams);
-    const defaultShortcut = shortcutTargets.find(({ streamId }) => streamId === null)?.slot ?? null;
-    const streamShortcuts = new Map(
-      shortcutTargets.flatMap(({ streamId, slot }) =>
-        streamId ? [[streamId, slot] as const] : [],
-      ),
+  const defaultSwimlaneId = status?.defaultSwimlaneId;
+  const allSwimlanes = status?.swimlanes;
+  const primary = allSwimlanes?.find((lane) => lane.id === defaultSwimlaneId);
+  const { allRows, swimlaneShortcuts } = useMemo(() => {
+    const lanes = (allSwimlanes ?? []).filter((lane) => lane !== primary);
+    const allRows: SidebarSwimlaneRow[] = [
+      ...(primary ? [primary] : []),
+      ...lanes.filter((lane) => lane.status !== "closed"),
+      ...lanes.filter((lane) => lane.status === "closed" && !lane.pinned),
+      ...lanes.filter((lane) => lane.status === "closed" && lane.pinned),
+    ].map((swimlane) => ({
+      primary: swimlane === primary,
+      section: swimlane.status === "closed" ? "closed" : "open",
+      name: swimlane.name,
+      swimlaneId: swimlane.id,
+      swimlane,
+    }));
+    const swimlaneShortcuts = new Map(
+      getSwimlaneShortcutTargets(defaultSwimlaneId, allSwimlanes).map(({ swimlaneId, slot }) => [
+        swimlaneId,
+        slot,
+      ]),
     );
-
-    return { allRows, allSearchCandidates, defaultShortcut, streamShortcuts };
-  }, [allStreams, defaultPiSessionId]);
+    return { allRows, swimlaneShortcuts };
+  }, [allSwimlanes, defaultSwimlaneId, primary]);
 
   const deferredQuery = useDeferredValue(query);
   const normalizedDeferredQuery = deferredQuery.trim().toLowerCase();
@@ -828,10 +784,10 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
     return {
       visibleOpenRows: visibleRows.filter((row) => row.section === "open"),
       visibleClosedRows: visibleRows.filter(
-        (row) => row.kind === "stream" && row.section === "closed" && !row.stream.pinned,
+        (row) => row.section === "closed" && !row.swimlane.pinned,
       ),
       visiblePinnedClosedRows: visibleRows.filter(
-        (row) => row.kind === "stream" && row.section === "closed" && row.stream.pinned,
+        (row) => row.section === "closed" && row.swimlane.pinned,
       ),
     };
   }, [allRows, currentSessionMatchCounts, normalizedDeferredQuery]);
@@ -847,20 +803,13 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
     visibleClosedRows.length === 0 &&
     visiblePinnedClosedRows.length === 0;
   const currentSearchCandidates = useMemo(
-    () =>
-      projectSidebarRows(allRows, normalizedQuery, currentSessionMatchCounts).filter(
-        (row): row is PickerCandidate => !!row.piSessionId,
-      ),
+    () => projectSidebarRows(allRows, normalizedQuery, currentSessionMatchCounts),
     [allRows, currentSessionMatchCounts, normalizedQuery],
   );
   const displayedSearchCandidates = useMemo(
-    () =>
-      [...visibleOpenRows, ...visibleClosedRows, ...visiblePinnedClosedRows].filter(
-        (row): row is PickerCandidate => !!row.piSessionId,
-      ),
+    () => [...visibleOpenRows, ...visibleClosedRows, ...visiblePinnedClosedRows],
     [visibleClosedRows, visibleOpenRows, visiblePinnedClosedRows],
   );
-  const currentPiSessionId = getPiSessionId(pathname);
 
   useLayoutEffect(() => {
     const input = searchInputRef.current;
@@ -874,24 +823,24 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
       return;
     }
     const selectedIndex = cursor.selectedKey
-      ? displayedSearchCandidates.findIndex((row) => row.key === cursor.selectedKey)
+      ? displayedSearchCandidates.findIndex((row) => row.swimlaneId === cursor.selectedKey)
       : -1;
     cursor.originPath = router.state.location.pathname;
     setPickerSelection(displayedSearchCandidates, selectedIndex === -1 ? 0 : selectedIndex);
   }, [displayedSearchCandidates, setPickerSelection]);
 
-  const openStreamPicker = useEffectEvent((direction?: 1 | -1) => {
+  const openSwimlanePicker = useEffectEvent((direction?: 1 | -1) => {
     const input = searchInputRef.current;
     if (!input) return;
     if (direction) {
       const cursor = pickerCursorRef.current;
       const currentPathname = router.state.location.pathname;
       const inputFocused = document.activeElement === input;
-      const candidates = inputFocused ? currentSearchCandidates : allSearchCandidates;
+      const candidates = inputFocused ? currentSearchCandidates : allRows;
       const continuing = inputFocused && cursor.originPath === currentPathname;
       const currentIndex = continuing
-        ? candidates.findIndex((row) => row.key === cursor.selectedKey)
-        : candidates.findIndex((row) => row.piSessionId === getPiSessionId(currentPathname));
+        ? candidates.findIndex((row) => row.swimlaneId === cursor.selectedKey)
+        : candidates.findIndex((row) => row.swimlaneId === currentSwimlaneId);
       const selectedIndex =
         !continuing && currentIndex === -1
           ? direction === 1
@@ -904,13 +853,13 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
     }
     input.focus();
   });
-  const canOpenStreamPicker = () => searchInputRef.current !== null;
+  const canOpenSwimlanePicker = () => searchInputRef.current !== null;
 
-  const searchShortcut = { enabled: canOpenStreamPicker, run: () => openStreamPicker() };
+  const searchShortcut = { enabled: canOpenSwimlanePicker, run: () => openSwimlanePicker() };
   useShortcuts("sidebar", {
     "swimlane.search": searchShortcut,
-    "nav.stream.next": { enabled: canOpenStreamPicker, run: () => openStreamPicker(1) },
-    "nav.stream.previous": { enabled: canOpenStreamPicker, run: () => openStreamPicker(-1) },
+    "nav.stream.next": { enabled: canOpenSwimlanePicker, run: () => openSwimlanePicker(1) },
+    "nav.stream.previous": { enabled: canOpenSwimlanePicker, run: () => openSwimlanePicker(-1) },
   });
 
   useEffect(() => clearPickerCursor, [clearPickerCursor]);
@@ -925,7 +874,7 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
     ? `Search (${swimlaneSearchShortcutHint.replaceAll("+", " + ")})`
     : "Search";
 
-  if (!defaultPiSessionId && !allStreams?.length) return <div className="flex-1" />;
+  if (!status) return <div className="flex-1" />;
 
   return (
     <div
@@ -949,7 +898,7 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
                 allRows,
                 normalizedNextQuery,
                 nextSessionMatchCounts,
-              ).filter((row): row is PickerCandidate => !!row.piSessionId);
+              );
               clearPickerCursor();
               setQuery(nextQuery);
               pickerCursorRef.current.originPath = router.state.location.pathname;
@@ -990,7 +939,7 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
                 event.stopPropagation();
                 const direction = event.key === "ArrowDown" ? 1 : -1;
                 const selectedIndex = currentSearchCandidates.findIndex(
-                  (row) => row.key === pickerCursorRef.current.selectedKey,
+                  (row) => row.swimlaneId === pickerCursorRef.current.selectedKey,
                 );
                 const nextIndex = getAdjacentPickerIndex(
                   selectedIndex,
@@ -1004,16 +953,16 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
                 const selectedKey = pickerCursorRef.current.selectedKey;
                 if (!selectedKey) return;
                 const selectedSearchCandidate = currentSearchCandidates.find(
-                  (row) => row.key === selectedKey,
+                  (row) => row.swimlaneId === selectedKey,
                 );
                 if (!selectedSearchCandidate) return;
                 event.preventDefault();
                 event.stopPropagation();
-                const piSessionId = selectedSearchCandidate.piSessionId;
+                const swimlaneId = selectedSearchCandidate.swimlaneId;
                 clearPickerCursor();
                 void navigate({
-                  to: "/streams/$piSessionId",
-                  params: { piSessionId },
+                  to: "/$id",
+                  params: { id: swimlaneId },
                 });
               }
             }}
@@ -1058,17 +1007,15 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
         closedRows={visibleClosedRows}
         pinnedClosedRows={visiblePinnedClosedRows}
         emptyQuery={hasNoSearchResults ? deferredQuery.trim() : undefined}
-        currentPiSessionId={currentPiSessionId}
-        defaultRouteActive={pathname === "/streams" && !currentPiSessionId}
-        defaultBusy={status?.piAgent?.default?.busy ?? false}
-        defaultShortcut={defaultShortcut}
-        streamShortcuts={streamShortcuts}
-        actionsDisabled={pinStreamMutation.isPending || reopenStreamMutation.isPending}
+        currentSwimlaneId={currentSwimlaneId}
+        searching={!!normalizedQuery || !!normalizedDeferredQuery}
+        swimlaneShortcuts={swimlaneShortcuts}
+        actionsDisabled={pinSwimlaneMutation.isPending || reopenSwimlaneMutation.isPending}
         onLinkClick={handleSwimlaneLinkClick}
-        pinStream={pinStreamMutation.mutate}
-        renameStream={renameStreamMutation.mutate}
-        reopenStream={reopenStreamMutation.mutate}
-        closeStream={closeSwimlaneMutation.mutate}
+        pinSwimlane={pinSwimlaneMutation.mutate}
+        renameSwimlane={renameSwimlaneMutation.mutate}
+        reopenSwimlane={reopenSwimlaneMutation.mutate}
+        closeSwimlane={closeSwimlaneMutation.mutate}
       />
     </div>
   );
@@ -1076,12 +1023,12 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
 
 export const Sidebar = memo(function Sidebar() {
   const modifierLabel = useModifierLabel();
-  const lastStreamPath = useLastStreamPath();
+  const lastSwimlanePath = useLastSwimlanePath();
   useWhyDidYouRender?.("Sidebar", {});
   const surfaceShortcutHint = useShortcutBindingLabel("nav.surface", {
     altLabel: modifierLabel,
   });
-  const streamsShortcutHint = useShortcutBindingLabel("nav.last-stream", {
+  const swimlanesShortcutHint = useShortcutBindingLabel("nav.last-stream", {
     altLabel: modifierLabel,
   });
 
@@ -1091,9 +1038,14 @@ export const Sidebar = memo(function Sidebar() {
       className="flex h-full min-h-0 select-none flex-col overflow-hidden bg-background"
     >
       <nav className="shrink-0 p-3 space-y-0.5">
-        <NavItem to="/" label="Surface" icon={icons.surface} shortcutHint={surfaceShortcutHint} />
         <NavItem
-          to={lastStreamPath}
+          to="/inbox"
+          label="Inbox"
+          icon={icons.surface}
+          shortcutHint={surfaceShortcutHint}
+        />
+        <NavItem
+          to={lastSwimlanePath}
           label="Swimlanes"
           icon={
             <>
@@ -1101,7 +1053,7 @@ export const Sidebar = memo(function Sidebar() {
               <img src={logoWhite} alt="" className="size-4 object-contain hidden dark:block" />
             </>
           }
-          shortcutHint={streamsShortcutHint}
+          shortcutHint={swimlanesShortcutHint}
         />
       </nav>
       <SidebarSwimlanes modifierLabel={modifierLabel} />

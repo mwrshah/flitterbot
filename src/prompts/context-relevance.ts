@@ -17,7 +17,7 @@ Respond with ONLY a JSON object. No other text.`;
 
 export function buildContextRelevancePrompts(
   messages: { content: string; created_at: string }[],
-  streamName: string,
+  swimlaneName: string,
   agentContext?: string,
 ): ClassifierPrompts {
   const lastIdx = messages.length - 1;
@@ -32,7 +32,7 @@ export function buildContextRelevancePrompts(
 
   return {
     systemPrompt: CONTEXT_RELEVANCE_SYSTEM_PROMPT,
-    userPrompt: `A new swimlane is being created called "${streamName}".
+    userPrompt: `A new swimlane is being created called "${swimlaneName}".
 
 ${purposeBlob}## Messages
 Below are recent user messages to the default agent before the swimlane existed. Choose only the user messages that should be included in the new swimlane's initial prompt.

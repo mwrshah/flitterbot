@@ -35,6 +35,9 @@ function RuntimePage() {
   });
 
   const status = statusQuery.data;
+  const primary = status?.swimlanes.find((lane) => lane.id === status.defaultSwimlaneId);
+  const others =
+    status?.swimlanes.filter((lane) => lane !== primary && lane.status !== "closed") ?? [];
 
   useWhyDidYouRender?.("RuntimePage", { apiClient, statusQuery, status });
 
@@ -55,46 +58,35 @@ function RuntimePage() {
           <Card>
             <CardHeader>
               <div className="flex items-center justify-between">
-                <CardTitle>flitterbot</CardTitle>
-                <Badge variant={status.piAgent?.default?.busy ? "active" : "info"}>
-                  {status.piAgent?.default?.busy ? "active" : "idle"}
+                <CardTitle>{primary?.name ?? "flitterbot"}</CardTitle>
+                <Badge variant={primary?.busy ? "active" : "info"}>
+                  {primary?.busy ? "active" : "idle"}
                 </Badge>
               </div>
             </CardHeader>
             <CardContent>
               <div className="grid grid-cols-3 gap-4">
-                <MetaItem
-                  label="Session ID"
-                  value={status.piAgent?.default?.piSessionId ?? ""}
-                  mono
-                />
-                <MetaItem
-                  label="Messages"
-                  value={String(status.piAgent?.default?.messageCount ?? 0)}
-                />
+                <MetaItem label="Swimlane ID" value={primary?.id ?? ""} mono />
+                <MetaItem label="Messages" value={String(primary?.messageCount ?? 0)} />
               </div>
             </CardContent>
           </Card>
 
-          {(status.piAgent?.orchestrators?.length ?? 0) > 0 && (
+          {others.length > 0 && (
             <Card>
               <CardHeader>
                 <CardTitle>swimlanes</CardTitle>
               </CardHeader>
               <CardContent>
                 <div className="space-y-3">
-                  {status.piAgent!.orchestrators!.map((o) => (
+                  {others.map((o) => (
                     <div
-                      key={o.piSessionId}
+                      key={o.id}
                       className="flex items-center justify-between rounded-lg border border-border px-4 py-3"
                     >
                       <div className="space-y-1">
-                        <p className="text-sm font-medium text-text">
-                          {o.streamName ?? o.streamId}
-                        </p>
-                        <p className="font-mono text-xs text-text-muted">
-                          {o.piSessionId.slice(0, 12)}
-                        </p>
+                        <p className="text-sm font-medium text-text">{o.name}</p>
+                        <p className="font-mono text-xs text-text-muted">{o.id.slice(0, 12)}</p>
                       </div>
                       <div className="flex items-center gap-3">
                         <MetaItem label="Messages" value={String(o.messageCount)} />

@@ -3,12 +3,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { openBlackboard } from "./blackboard/db.ts";
-import { reconcileStreamSessionFiles } from "./streams/session-file-placement.ts";
+import {
+  reconcileAllSwimlaneSessionFiles,
+  reconcileSwimlaneSessionFile,
+} from "./swimlanes/session-file-placement.ts";
 
-test("reconciliation hydrates a missing Pi session file without changing its identity", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "flitterbot-session-hydration-"));
+test("startup and archive reconciliation refuse missing transcripts without changing the recorded path", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "flitterbot-session-placement-"));
   const sessionsDir = path.join(root, "sessions");
   const archivedSessionsDir = path.join(root, "archived-sessions");
   fs.mkdirSync(sessionsDir);
@@ -16,67 +18,54 @@ test("reconciliation hydrates a missing Pi session file without changing its ide
   const blackboard = openBlackboard(path.join(root, "blackboard.db"));
 
   try {
-    const streamId = "stream-1";
-    const piSessionId = "019e91f2-5b5d-7fe2-ab9f-9321f22b8c99";
+    const swimlaneId = "019e91f2-5b5d-7fe2-ab9f-9321f22b8c99";
     const cwd = "/tmp/original-project";
     const startedAt = "2026-06-04T09:24:00.023Z";
-    const basename = `2026-06-04T09-23-59-965Z_${piSessionId}.jsonl`;
+    const basename = `2026-06-04T09-23-59-965Z_${swimlaneId}.jsonl`;
     const missingSessionFile = path.join(sessionsDir, basename);
-    const hydratedSessionFile = path.join(archivedSessionsDir, basename);
+    const archivedSessionFile = path.join(archivedSessionsDir, basename);
 
     blackboard.run(
-      "INSERT INTO streams (id, name, status, pinned) VALUES (?, ?, 'closed', 0)",
-      streamId,
+      `INSERT INTO swimlanes
+         (id, name, type, status, pinned, created_at, session_file, cwd, last_event_at)
+       VALUES (?, ?, 'default', 'closed', 0, ?, ?, ?, ?)`,
+      swimlaneId,
       "missing-session-file",
-    );
-    blackboard.run(
-      `INSERT INTO pi_sessions
-         (pi_session_id, role, status, session_file, cwd, started_at, last_event_at, stream_id)
-       VALUES (?, 'default', 'ended', ?, ?, ?, ?, ?)`,
-      piSessionId,
+      startedAt,
       missingSessionFile,
       cwd,
       startedAt,
-      startedAt,
-      streamId,
     );
 
-    const result = reconcileStreamSessionFiles(
-      blackboard,
-      streamId,
-      sessionsDir,
-      archivedSessionsDir,
-    );
-
-    assert.equal(result.file.status, "hydrated");
-    assert.equal(result.file.sessionFile, hydratedSessionFile);
-    assert.deepEqual(JSON.parse(fs.readFileSync(hydratedSessionFile, "utf8")), {
-      type: "session",
-      version: 3,
-      id: piSessionId,
-      timestamp: startedAt,
-      cwd,
-    });
-    assert.equal(
+    const reconcile = () =>
+      reconcileSwimlaneSessionFile(blackboard, swimlaneId, sessionsDir, archivedSessionsDir);
+    const startup = () =>
+      reconcileAllSwimlaneSessionFiles(blackboard, sessionsDir, archivedSessionsDir);
+    const recorded = () =>
       blackboard.get<{ session_file: string }>(
-        "SELECT session_file FROM pi_sessions WHERE pi_session_id = ?",
-        piSessionId,
-      )?.session_file,
-      hydratedSessionFile,
-    );
+        "SELECT session_file FROM swimlanes WHERE id = ?",
+        swimlaneId,
+      )?.session_file;
+    assert.throws(reconcile, /session file is missing/i);
+    assert.throws(startup, /session file is missing/i);
+    assert.equal(recorded(), missingSessionFile);
+    assert.deepEqual(fs.readdirSync(sessionsDir), []);
+    assert.deepEqual(fs.readdirSync(archivedSessionsDir), []);
 
-    const restored = SessionManager.open(hydratedSessionFile, archivedSessionsDir);
-    assert.equal(restored.getSessionId(), piSessionId);
-    assert.equal(restored.getCwd(), cwd);
-    assert.deepEqual(restored.getEntries(), []);
-
-    const repeated = reconcileStreamSessionFiles(
-      blackboard,
-      streamId,
-      sessionsDir,
-      archivedSessionsDir,
-    );
-    assert.equal(repeated.file.status, "already-placed");
+    const transcript =
+      JSON.stringify({ type: "session", version: 3, id: swimlaneId, timestamp: startedAt, cwd }) +
+      "\n";
+    fs.writeFileSync(missingSessionFile, transcript, { flag: "wx" });
+    assert.equal(reconcile().file.status, "moved");
+    assert.equal(recorded(), archivedSessionFile);
+    assert.equal(fs.readFileSync(archivedSessionFile, "utf8"), transcript);
+    assert.equal(reconcile().file.status, "already-placed");
+    blackboard.run("UPDATE swimlanes SET status = 'waiting_for_user' WHERE id = ?", swimlaneId);
+    fs.unlinkSync(archivedSessionFile);
+    assert.throws(startup, /session file is missing/i);
+    assert.equal(recorded(), archivedSessionFile);
+    assert.equal(fs.existsSync(missingSessionFile), false);
+    assert.equal(fs.existsSync(archivedSessionFile), false);
   } finally {
     blackboard.close();
     fs.rmSync(root, { recursive: true, force: true });

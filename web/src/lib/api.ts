@@ -72,75 +72,86 @@ export function createFlitterbotApiClient(getSettings: () => ControlSurfaceSetti
 
     stopWhatsApp: () => request<{ ok: boolean }>("/runtime/whatsapp/stop", { method: "POST" }),
 
-    interruptPiSession: (piSessionId: string) =>
-      request<{ ok: boolean }>(`/api/pi-sessions/${piSessionId}/interrupt`, {
+    interruptSwimlane: (swimlaneId: string) =>
+      request<{ ok: boolean }>(`/api/streams/${encodeURIComponent(swimlaneId)}/interrupt`, {
         method: "POST",
       }),
 
-    removeTurnQueueItem: (piSessionId: string, itemId: string) =>
+    removeTurnQueueItem: (swimlaneId: string, itemId: string) =>
       request<RemoveTurnQueueItemResponse>(
-        `/api/pi-sessions/${encodeURIComponent(piSessionId)}/turn-queue/${encodeURIComponent(itemId)}`,
+        `/api/streams/${encodeURIComponent(swimlaneId)}/turn-queue/${encodeURIComponent(itemId)}`,
         { method: "DELETE" },
       ),
 
-    reopenStream: (streamId: string) =>
-      request<{ ok: boolean }>(`/api/streams/${streamId}/reopen`, { method: "POST" }),
+    reopenSwimlane: (swimlaneId: string) =>
+      request<{ ok: boolean; id: string }>(
+        `/api/streams/${encodeURIComponent(swimlaneId)}/reopen`,
+        { method: "POST" },
+      ),
 
-    closeSwimlane: (streamId: string) =>
-      request<{ ok: true; streamId: string; message: string }>(`/api/streams/${streamId}/close`, {
+    closeSwimlane: (swimlaneId: string) =>
+      request<{ ok: true; id: string }>(`/api/streams/${encodeURIComponent(swimlaneId)}/close`, {
         method: "POST",
       }),
 
-    setStreamPinned: (streamId: string, pinned: boolean) =>
-      request<{ ok: true; streamId: string; pinned: boolean }>(`/api/streams/${streamId}/pin`, {
-        method: "PUT",
-        body: JSON.stringify({ pinned }),
-      }),
+    setSwimlanePinned: (swimlaneId: string, pinned: boolean) =>
+      request<{ ok: true; id: string; pinned: boolean }>(
+        `/api/streams/${encodeURIComponent(swimlaneId)}/pin`,
+        { method: "PUT", body: JSON.stringify({ pinned }) },
+      ),
 
-    setStreamName: (streamId: string, name: string) =>
-      request<{ ok: true; streamId: string; name: string }>(`/api/streams/${streamId}/name`, {
-        method: "PUT",
-        body: JSON.stringify({ name }),
+    setSwimlaneName: (swimlaneId: string, name: string) =>
+      request<{ ok: true; id: string; name: string }>(
+        `/api/streams/${encodeURIComponent(swimlaneId)}/name`,
+        { method: "PUT", body: JSON.stringify({ name }) },
+      ),
+
+    moveSwimlane: (swimlaneId: string, beforeId: string | null) =>
+      request<{ ok: true; id: string }>(`/api/streams/${encodeURIComponent(swimlaneId)}/move`, {
+        method: "POST",
+        body: JSON.stringify({ beforeId }),
       }),
 
     createSwimlane: (body?: CreateSwimlaneRequest) =>
       request<{
         ok: true;
-        streamId: string;
-        streamName: string;
-        piSessionId: string;
+        id: string;
+        name?: string;
         warning?: string;
       }>("/api/streams", {
         method: "POST",
         body: JSON.stringify(body ?? {}),
       }),
 
-    pruneStreamHistory: (piSessionId: string, entryId: string) =>
-      request<{ ok: true; piSessionId: string; messageCount: number }>("/api/streams/prune", {
-        method: "POST",
-        body: JSON.stringify({ piSessionId, entryId }),
-      }),
-
-    forkStream: (piSessionId: string, entryId?: string) =>
-      request<{ ok: true; streamId: string; streamName: string; piSessionId: string }>(
-        "/api/streams/fork",
+    pruneSwimlaneHistory: (swimlaneId: string, entryId: string) =>
+      request<{ ok: true; id: string; messageCount: number }>(
+        `/api/streams/${encodeURIComponent(swimlaneId)}/prune`,
         {
           method: "POST",
-          body: JSON.stringify({ piSessionId, ...(entryId ? { entryId } : {}) }),
+          body: JSON.stringify({ entryId }),
         },
       ),
 
-    compactPiSession: (piSessionId: string, customInstructions?: string) =>
+    forkSwimlane: (swimlaneId: string, entryId?: string) =>
+      request<{ ok: true; id: string; name?: string }>(
+        `/api/streams/${encodeURIComponent(swimlaneId)}/fork`,
+        {
+          method: "POST",
+          body: JSON.stringify(entryId ? { entryId } : {}),
+        },
+      ),
+
+    compactSwimlane: (swimlaneId: string, customInstructions?: string) =>
       request<{
         ok: true;
-        piSessionId: string;
+        id: string;
         messageCount: number;
         summary: string;
         firstKeptEntryId: string;
         tokensBefore: number;
-      }>("/api/streams/compact", {
+      }>(`/api/streams/${encodeURIComponent(swimlaneId)}/compact`, {
         method: "POST",
-        body: JSON.stringify({ piSessionId, customInstructions }),
+        body: JSON.stringify({ customInstructions }),
       }),
 
     listSkills: () => request<SkillsListResponse>("/api/skills"),
@@ -153,21 +164,21 @@ export function createFlitterbotApiClient(getSettings: () => ControlSurfaceSetti
         body: JSON.stringify({ id, pin, ...(label ? { label } : {}) }),
       }),
 
-    setPiSessionModel: (piSessionId: string, id: string) =>
-      request<ModelChangeAcceptedResponse>(`/api/pi-sessions/${piSessionId}/model`, {
+    setSwimlaneModel: (swimlaneId: string, id: string) =>
+      request<ModelChangeAcceptedResponse>(`/api/streams/${encodeURIComponent(swimlaneId)}/model`, {
         method: "PUT",
         body: JSON.stringify({ id }),
       }),
 
-    setPiSessionThinkingLevel: (piSessionId: string, level: ModelThinkingLevel) =>
-      request<ModelChangeAcceptedResponse>(`/api/pi-sessions/${piSessionId}/thinking-level`, {
+    setSwimlaneThinkingLevel: (swimlaneId: string, level: ModelThinkingLevel) =>
+      request<ModelChangeAcceptedResponse>(`/api/streams/${encodeURIComponent(swimlaneId)}/model`, {
         method: "PUT",
         body: JSON.stringify({ level }),
       }),
 
-    getDirectoryCompletions: (path: string, piSessionId?: string) => {
-      const params = new URLSearchParams({ path });
-      if (piSessionId) params.set("piSessionId", piSessionId);
+    getDirectoryCompletions: (query: string, swimlaneId?: string) => {
+      const params = new URLSearchParams({ query });
+      if (swimlaneId) params.set("swimlaneId", swimlaneId);
       return request<DirectoryCompletionsResponse>(`/api/directory-completions?${params}`);
     },
 

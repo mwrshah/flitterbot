@@ -12,16 +12,24 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as IdRouteImport } from './routes/$id'
+import { Route as InboxRouteImport } from './routes/inbox'
 import { Route as RuntimeRouteImport } from './routes/runtime'
-import { Route as StreamsRouteRouteImport } from './routes/streams.route'
 import { Route as ThemeRouteImport } from './routes/theme'
-import { Route as StreamsIndexRouteImport } from './routes/streams.index'
-import { Route as StreamsPiSessionIdRouteImport } from './routes/streams.$piSessionId'
-import { Route as StreamsDefaultRouteImport } from './routes/streams.default'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const IdRoute = IdRouteImport.update({
+  id: '/$id',
+  path: '/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InboxRoute = InboxRouteImport.update({
+  id: '/inbox',
+  path: '/inbox',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RuntimeRoute = RuntimeRouteImport.update({
@@ -29,91 +37,46 @@ const RuntimeRoute = RuntimeRouteImport.update({
   path: '/runtime',
   getParentRoute: () => rootRouteImport,
 } as any)
-const StreamsRouteRoute = StreamsRouteRouteImport.update({
-  id: '/streams',
-  path: '/streams',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ThemeRoute = ThemeRouteImport.update({
   id: '/theme',
   path: '/theme',
   getParentRoute: () => rootRouteImport,
 } as any)
-const StreamsIndexRoute = StreamsIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => StreamsRouteRoute,
-} as any)
-const StreamsPiSessionIdRoute = StreamsPiSessionIdRouteImport.update({
-  id: '/$piSessionId',
-  path: '/$piSessionId',
-  getParentRoute: () => StreamsRouteRoute,
-} as any)
-const StreamsDefaultRoute = StreamsDefaultRouteImport.update({
-  id: '/default',
-  path: '/default',
-  getParentRoute: () => StreamsRouteRoute,
-} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/streams': typeof StreamsRouteRouteWithChildren
+  '/$id': typeof IdRoute
+  '/inbox': typeof InboxRoute
   '/runtime': typeof RuntimeRoute
   '/theme': typeof ThemeRoute
-  '/streams/$piSessionId': typeof StreamsPiSessionIdRoute
-  '/streams/default': typeof StreamsDefaultRoute
-  '/streams/': typeof StreamsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/$id': typeof IdRoute
+  '/inbox': typeof InboxRoute
   '/runtime': typeof RuntimeRoute
   '/theme': typeof ThemeRoute
-  '/streams/$piSessionId': typeof StreamsPiSessionIdRoute
-  '/streams/default': typeof StreamsDefaultRoute
-  '/streams': typeof StreamsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/streams': typeof StreamsRouteRouteWithChildren
+  '/$id': typeof IdRoute
+  '/inbox': typeof InboxRoute
   '/runtime': typeof RuntimeRoute
   '/theme': typeof ThemeRoute
-  '/streams/$piSessionId': typeof StreamsPiSessionIdRoute
-  '/streams/default': typeof StreamsDefaultRoute
-  '/streams/': typeof StreamsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths:
-    | '/'
-    | '/streams'
-    | '/runtime'
-    | '/theme'
-    | '/streams/$piSessionId'
-    | '/streams/default'
-    | '/streams/'
+  fullPaths: '/' | '/$id' | '/inbox' | '/runtime' | '/theme'
   fileRoutesByTo: FileRoutesByTo
-  to:
-    | '/'
-    | '/runtime'
-    | '/theme'
-    | '/streams/$piSessionId'
-    | '/streams/default'
-    | '/streams'
-  id:
-    | '__root__'
-    | '/'
-    | '/streams'
-    | '/runtime'
-    | '/theme'
-    | '/streams/$piSessionId'
-    | '/streams/default'
-    | '/streams/'
+  to: '/' | '/$id' | '/inbox' | '/runtime' | '/theme'
+  id: '__root__' | '/' | '/$id' | '/inbox' | '/runtime' | '/theme'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  StreamsRouteRoute: typeof StreamsRouteRouteWithChildren
+  IdRoute: typeof IdRoute
+  InboxRoute: typeof InboxRoute
   RuntimeRoute: typeof RuntimeRoute
   ThemeRoute: typeof ThemeRoute
 }
@@ -127,18 +90,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/$id': {
+      id: '/$id'
+      path: '/$id'
+      fullPath: '/$id'
+      preLoaderRoute: typeof IdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/inbox': {
+      id: '/inbox'
+      path: '/inbox'
+      fullPath: '/inbox'
+      preLoaderRoute: typeof InboxRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/runtime': {
       id: '/runtime'
       path: '/runtime'
       fullPath: '/runtime'
       preLoaderRoute: typeof RuntimeRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/streams': {
-      id: '/streams'
-      path: '/streams'
-      fullPath: '/streams'
-      preLoaderRoute: typeof StreamsRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/theme': {
@@ -148,49 +118,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ThemeRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/streams/': {
-      id: '/streams/'
-      path: '/'
-      fullPath: '/streams/'
-      preLoaderRoute: typeof StreamsIndexRouteImport
-      parentRoute: typeof StreamsRouteRoute
-    }
-    '/streams/$piSessionId': {
-      id: '/streams/$piSessionId'
-      path: '/$piSessionId'
-      fullPath: '/streams/$piSessionId'
-      preLoaderRoute: typeof StreamsPiSessionIdRouteImport
-      parentRoute: typeof StreamsRouteRoute
-    }
-    '/streams/default': {
-      id: '/streams/default'
-      path: '/default'
-      fullPath: '/streams/default'
-      preLoaderRoute: typeof StreamsDefaultRouteImport
-      parentRoute: typeof StreamsRouteRoute
-    }
   }
 }
 
-interface StreamsRouteRouteChildren {
-  StreamsPiSessionIdRoute: typeof StreamsPiSessionIdRoute
-  StreamsDefaultRoute: typeof StreamsDefaultRoute
-  StreamsIndexRoute: typeof StreamsIndexRoute
-}
-
-const StreamsRouteRouteChildren: StreamsRouteRouteChildren = {
-  StreamsPiSessionIdRoute: StreamsPiSessionIdRoute,
-  StreamsDefaultRoute: StreamsDefaultRoute,
-  StreamsIndexRoute: StreamsIndexRoute,
-}
-
-const StreamsRouteRouteWithChildren = StreamsRouteRoute._addFileChildren(
-  StreamsRouteRouteChildren,
-)
-
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  StreamsRouteRoute: StreamsRouteRouteWithChildren,
+  IdRoute: IdRoute,
+  InboxRoute: InboxRoute,
   RuntimeRoute: RuntimeRoute,
   ThemeRoute: ThemeRoute,
 }

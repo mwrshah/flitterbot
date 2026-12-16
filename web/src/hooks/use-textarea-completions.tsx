@@ -127,7 +127,7 @@ export type UseTextareaCompletionsOptions = {
   internalCommandScope?: InternalCommandScope;
   plugin?: TextareaCompletionPlugin;
   preferredPlacement?: FloatingCommandPickerPlacement;
-  streamId?: string;
+  swimlaneId?: string;
 };
 
 export type TextareaCompletionController = {
@@ -163,7 +163,7 @@ export function useTextareaCompletions({
   internalCommandScope,
   plugin,
   preferredPlacement,
-  streamId,
+  swimlaneId,
 }: UseTextareaCompletionsOptions): TextareaCompletionController {
   const { apiClient } = rootRouteApi.useRouteContext();
   const { data: baseSkills } = useQuery(skillsQueryOptions(apiClient));
@@ -199,7 +199,7 @@ export function useTextareaCompletions({
 
   const { data: pathResult } = useQuery(
     directoryCompletionsQueryOptions(debouncedPathFilter, pathPickerOpen, {
-      streamId,
+      swimlaneId,
       ...pathQueryOptions,
     }),
   );
@@ -215,9 +215,9 @@ export function useTextareaCompletions({
   useEffect(() => {
     if (plugin) return;
     queryClient.prefetchQuery(
-      directoryCompletionsQueryOptions("", true, { streamId, ...pathQueryOptions }),
+      directoryCompletionsQueryOptions("", true, { swimlaneId, ...pathQueryOptions }),
     );
-  }, [pathQueryOptions, plugin, queryClient, streamId]);
+  }, [pathQueryOptions, plugin, queryClient, swimlaneId]);
 
   const refocusTextarea = useCallback(() => {
     requestAnimationFrame(() => {

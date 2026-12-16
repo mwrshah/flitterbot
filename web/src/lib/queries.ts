@@ -17,11 +17,11 @@ import { fetchDirectoryCompletions } from "@/server/directory-completions";
 import {
   type DiffResult,
   fetchDownstreamSessions,
-  fetchStreamsDiff,
-  fetchStreamsHistory,
-  fetchStreamsWorktree,
-  type StreamInfo,
-} from "@/server/streams";
+  fetchSwimlanesDiff,
+  fetchSwimlanesHistory,
+  fetchSwimlanesWorktree,
+  type SwimlaneInfo,
+} from "@/server/swimlanes";
 import { fetchDueTasks } from "@/server/tasks";
 import { fetchUserConfig } from "@/server/user-config";
 
@@ -33,21 +33,21 @@ export function statusQueryOptions(apiClient: FlitterbotApiClient) {
   };
 }
 
-const STREAMS_HISTORY_INITIAL_VISIBLE_ROW_LIMIT = 30;
-const STREAMS_HISTORY_PAGE_VISIBLE_ROW_LIMIT = 10;
-const STREAMS_HISTORY_GC_TIME_MS = 30_000;
+const SWIMLANES_HISTORY_INITIAL_VISIBLE_ROW_LIMIT = 30;
+const SWIMLANES_HISTORY_PAGE_VISIBLE_ROW_LIMIT = 10;
+const SWIMLANES_HISTORY_GC_TIME_MS = 30_000;
 
-export function streamsHistoryInfiniteQueryOptions(piSessionId: string | undefined) {
+export function swimlanesHistoryInfiniteQueryOptions(swimlaneId: string) {
   return infiniteQueryOptions({
-    queryKey: historyQueryKey(piSessionId),
+    queryKey: historyQueryKey(swimlaneId),
     queryFn: async ({ pageParam, client, queryKey }): Promise<ConversationHistoryPage> => {
-      const snapshot = await fetchStreamsHistory({
+      const snapshot = await fetchSwimlanesHistory({
         data: {
-          ...(piSessionId ? { piSessionId } : {}),
+          swimlaneId,
           surface: "agent",
           limit: pageParam
-            ? STREAMS_HISTORY_PAGE_VISIBLE_ROW_LIMIT
-            : STREAMS_HISTORY_INITIAL_VISIBLE_ROW_LIMIT,
+            ? SWIMLANES_HISTORY_PAGE_VISIBLE_ROW_LIMIT
+            : SWIMLANES_HISTORY_INITIAL_VISIBLE_ROW_LIMIT,
           ...(pageParam ? { before: pageParam } : {}),
         },
       });
@@ -57,19 +57,18 @@ export function streamsHistoryInfiniteQueryOptions(piSessionId: string | undefin
     initialPageParam: undefined as string | undefined,
     getPreviousPageParam: (firstPage) => firstPage.olderPageCursor ?? undefined,
     getNextPageParam: () => undefined,
-    enabled: piSessionId !== undefined,
     staleTime: Number.POSITIVE_INFINITY,
-    gcTime: STREAMS_HISTORY_GC_TIME_MS,
+    gcTime: SWIMLANES_HISTORY_GC_TIME_MS,
   });
 }
 
-export function conversationFindHistoryQueryOptions(piSessionId: string) {
+export function conversationFindHistoryQueryOptions(swimlaneId: string) {
   return queryOptions({
-    queryKey: findHistoryQueryKey(piSessionId),
+    queryKey: findHistoryQueryKey(swimlaneId),
     queryFn: ({ signal }) =>
-      fetchStreamsHistory({
+      fetchSwimlanesHistory({
         signal,
-        data: { piSessionId, surface: "agent", limit: "all" },
+        data: { swimlaneId, surface: "agent", limit: "all" },
       }),
     staleTime: Number.POSITIVE_INFINITY,
     gcTime: 0,
@@ -87,30 +86,30 @@ export function dueTasksQueryOptions() {
   });
 }
 
-export function streamsDownstreamSessionsQueryOptions(piSessionId: string, enabled = true) {
+export function swimlanesDownstreamSessionsQueryOptions(swimlaneId: string, enabled = true) {
   return {
-    queryKey: ["streams-downstream-sessions", piSessionId] as const,
+    queryKey: ["swimlanes-downstream-sessions", swimlaneId] as const,
     queryFn: (): Promise<DownstreamSessionItem[]> =>
-      fetchDownstreamSessions({ data: { piSessionId } }),
-    enabled: !!piSessionId && enabled,
+      fetchDownstreamSessions({ data: { swimlaneId } }),
+    enabled: !!swimlaneId && enabled,
     staleTime: 30_000,
   };
 }
 
-export function streamsWorktreeQueryOptions(piSessionId: string) {
+export function swimlanesWorktreeQueryOptions(swimlaneId: string) {
   return {
-    queryKey: ["streams-worktree", piSessionId] as const,
-    queryFn: (): Promise<StreamInfo | null> => fetchStreamsWorktree({ data: { piSessionId } }),
-    enabled: !!piSessionId,
+    queryKey: ["swimlanes-worktree", swimlaneId] as const,
+    queryFn: (): Promise<SwimlaneInfo | null> => fetchSwimlanesWorktree({ data: { swimlaneId } }),
+    enabled: !!swimlaneId,
     staleTime: 30_000,
   };
 }
 
-export function streamsDiffQueryOptions(piSessionId: string, enabled: boolean) {
+export function swimlanesDiffQueryOptions(swimlaneId: string, enabled: boolean) {
   return {
-    queryKey: ["streams-diff", piSessionId] as const,
-    queryFn: (): Promise<DiffResult | null> => fetchStreamsDiff({ data: { piSessionId } }),
-    enabled: !!piSessionId && enabled,
+    queryKey: ["swimlanes-diff", swimlaneId] as const,
+    queryFn: (): Promise<DiffResult | null> => fetchSwimlanesDiff({ data: { swimlaneId } }),
+    enabled: !!swimlaneId && enabled,
     staleTime: 10_000,
   };
 }
@@ -133,12 +132,12 @@ export function surfaceTimelineInfiniteQueryOptions() {
   return infiniteQueryOptions({
     queryKey: surfaceQueryKey,
     queryFn: async ({ pageParam }) =>
-      fetchStreamsHistory({
+      fetchSwimlanesHistory({
         data: {
           surface: "input",
           limit: pageParam
-            ? STREAMS_HISTORY_PAGE_VISIBLE_ROW_LIMIT
-            : STREAMS_HISTORY_INITIAL_VISIBLE_ROW_LIMIT,
+            ? SWIMLANES_HISTORY_PAGE_VISIBLE_ROW_LIMIT
+            : SWIMLANES_HISTORY_INITIAL_VISIBLE_ROW_LIMIT,
           ...(pageParam ? { before: pageParam } : {}),
         },
       }),
@@ -181,22 +180,22 @@ export function sessionSearchQueryOptions(
 export function directoryCompletionsQueryOptions(
   query: string,
   enabled: boolean,
-  opts?: { streamId?: string; baseCwd?: string; directoriesOnly?: boolean },
+  opts?: { swimlaneId?: string; baseCwd?: string; directoriesOnly?: boolean },
 ) {
-  const streamId = opts?.streamId;
+  const swimlaneId = opts?.swimlaneId;
   const baseCwd = opts?.baseCwd;
   const directoriesOnly = opts?.directoriesOnly ?? false;
   return {
     queryKey: [
       "directory-completions",
       query,
-      streamId ?? "",
+      swimlaneId ?? "",
       baseCwd ?? "",
       directoriesOnly,
     ] as const,
     queryFn: (): Promise<DirectoryCompletionsResponse> =>
       fetchDirectoryCompletions({
-        data: { query, streamId, baseCwd, directoriesOnly },
+        data: { query, swimlaneId, baseCwd, directoriesOnly },
       }),
     enabled,
     placeholderData: keepPreviousData,

@@ -3,15 +3,15 @@ import { cpSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { BlackboardDatabase } from "../blackboard/db.ts";
-import { enrichStream, getStreamById } from "../blackboard/query-streams.ts";
-import type { StreamRow } from "../contracts/index.ts";
+import { getSwimlaneById, setSwimlaneRepo } from "../blackboard/swimlanes.ts";
+import type { SwimlaneRow } from "../contracts/index.ts";
 import {
   buildDiscoveryAdvisory,
   isConfigured,
   readWorktreeConfig,
   type WorktreeBootstrapConfig,
-} from "../streams/worktree-config.ts";
-import { checkWorktreeLink } from "../streams/worktree-link.ts";
+} from "../swimlanes/worktree-config.ts";
+import { checkWorktreeLink } from "../swimlanes/worktree-link.ts";
 
 const execPromise = promisify(cpExec);
 
@@ -19,7 +19,7 @@ type SetUpWorktreeMode = "inspect" | "apply";
 
 type SetUpWorktreeResult = {
   ok: boolean;
-  streamId: string;
+  swimlaneId: string;
   worktreePath?: string;
   branchName?: string;
   message: string;
@@ -230,15 +230,15 @@ async function resolveBaseRef(
 
 async function buildInspectMessage(
   repoPath: string,
-  stream: StreamRow,
+  swimlane: SwimlaneRow,
   config: WorktreeBootstrapConfig,
   orchestratorCwd: string,
 ): Promise<string> {
   const configLines = [
     `Inspect: set_up_worktree`,
     `Repo: ${repoPath}`,
-    `Swimlane worktree: ${stream.worktree_path ?? "none"}`,
-    `Recorded base_ref: ${stream.base_branch ?? "none"}`,
+    `Swimlane worktree: ${swimlane.worktree_path ?? "none"}`,
+    `Recorded base_ref: ${swimlane.base_branch ?? "none"}`,
     `Configured baseRef: ${config.baseRef ?? "none"}`,
     `copyPath: ${config.copyPaths.join(", ") || "none"}`,
     `postCreate: ${config.postCreate.join("; ") || "none"}`,
@@ -248,7 +248,7 @@ async function buildInspectMessage(
   if (base.ok) configLines.push(`Resolved create base_ref: ${base.normalizedBase}`);
 
   if (isConfigured(config)) {
-    const slug = slugify(stream.name);
+    const slug = slugify(swimlane.name);
     const nextNum = (await getHighestBranchNumber(repoPath)) + 1;
     const branch = `${String(nextNum).padStart(3, "0")}-${slug}`;
     const worktreePath = path.resolve(
@@ -258,7 +258,7 @@ async function buildInspectMessage(
       branch,
     );
     configLines.push(
-      `Apply with no path would ${stream.worktree_path && existsSync(stream.worktree_path) ? "refuse because the swimlane already has a worktree" : "create a new worktree"}.`,
+      `Apply with no path would ${swimlane.worktree_path && existsSync(swimlane.worktree_path) ? "refuse because the swimlane already has a worktree" : "create a new worktree"}.`,
       `Planned branch: ${branch}`,
       `Planned path: ${worktreePath}`,
     );
@@ -276,26 +276,26 @@ async function buildInspectMessage(
 
 export async function executeSetUpWorktree(
   blackboard: BlackboardDatabase,
-  streamId: string,
+  swimlaneId: string,
   orchestratorCwd: string,
   mode: SetUpWorktreeMode,
   baseRef?: string,
   force = false,
   targetPath?: string,
 ): Promise<SetUpWorktreeResult> {
-  const stream = getStreamById(blackboard, streamId);
-  if (!stream) {
+  const swimlane = getSwimlaneById(blackboard, swimlaneId);
+  if (!swimlane) {
     return {
       ok: false,
-      streamId,
-      message: `Swimlane ${streamId} not found`,
+      swimlaneId,
+      message: `Swimlane ${swimlaneId} not found`,
     };
   }
-  if (stream.status !== "open") {
+  if (swimlane.status === "closed") {
     return {
       ok: false,
-      streamId,
-      message: `Swimlane ${streamId} is not open`,
+      swimlaneId,
+      message: `Swimlane ${swimlaneId} is closed`,
     };
   }
 
@@ -307,7 +307,7 @@ export async function executeSetUpWorktree(
   } catch (error: unknown) {
     return {
       ok: false,
-      streamId,
+      swimlaneId,
       message: [
         `Could not resolve repo_path: orchestrator cwd ${orchestratorCwd} is not inside a git repo (${error instanceof Error ? error.message : String(error)}). NO worktree was created.`,
         NON_GIT_WORKTREE_AGENT_INSTRUCTIONS,
@@ -316,7 +316,7 @@ export async function executeSetUpWorktree(
   }
 
   if (mode !== "inspect" && mode !== "apply") {
-    return { ok: false, streamId, message: `mode is required and must be "inspect" or "apply".` };
+    return { ok: false, swimlaneId, message: `mode is required and must be "inspect" or "apply".` };
   }
 
   const config = await readWorktreeConfig(repoPath);
@@ -325,22 +325,22 @@ export async function executeSetUpWorktree(
     if (baseRef || force || targetPath) {
       return {
         ok: false,
-        streamId,
+        swimlaneId,
         message: `set_up_worktree inspect does not accept path/base_ref/force. Run set_up_worktree with mode:"inspect" only.`,
       };
     }
     return {
       ok: true,
-      streamId,
-      worktreePath: stream.worktree_path ?? undefined,
-      message: await buildInspectMessage(repoPath, stream, config, orchestratorCwd),
+      swimlaneId,
+      worktreePath: swimlane.worktree_path ?? undefined,
+      message: await buildInspectMessage(repoPath, swimlane, config, orchestratorCwd),
     };
   }
 
   if (!isConfigured(config)) {
     return {
       ok: false,
-      streamId,
+      swimlaneId,
       message: [
         "No [flitterbot] worktree bootstrap config found in this repo's .git/config. No changes made.",
         UNCONFIGURED_WORKTREE_AGENT_INSTRUCTIONS,
@@ -352,7 +352,7 @@ export async function executeSetUpWorktree(
   if (force && targetPath) {
     return {
       ok: false,
-      streamId,
+      swimlaneId,
       message: `force:true means mint a fresh worktree; path means attach an existing worktree. Pass one or the other, not both.`,
     };
   }
@@ -360,24 +360,24 @@ export async function executeSetUpWorktree(
   if (targetPath && !baseRef) {
     return {
       ok: false,
-      streamId,
+      swimlaneId,
       message: `Attaching an existing worktree requires base_ref so the swimlane's merge target is explicit. No changes made.`,
     };
   }
 
   const base = await resolveBaseRef(repoPath, orchestratorCwd, config, baseRef);
-  if (!base.ok) return { ok: false, streamId, message: base.message };
+  if (!base.ok) return { ok: false, swimlaneId, message: base.message };
   const { resolvedBaseRef, normalizedBase, note: baseRefNote } = base;
 
   if (targetPath) {
     const attachPath = path.resolve(orchestratorCwd, targetPath);
-    if (stream.worktree_path && existsSync(stream.worktree_path)) {
-      const current = path.resolve(stream.worktree_path);
+    if (swimlane.worktree_path && existsSync(swimlane.worktree_path)) {
+      const current = path.resolve(swimlane.worktree_path);
       if (current !== attachPath) {
         return {
           ok: false,
-          streamId,
-          message: `Swimlane '${stream.name}' already has a worktree at ${stream.worktree_path}. Refusing to replace it with ${attachPath}.`,
+          swimlaneId,
+          message: `Swimlane '${swimlane.name}' already has a worktree at ${swimlane.worktree_path}. Refusing to replace it with ${attachPath}.`,
         };
       }
     }
@@ -385,13 +385,13 @@ export async function executeSetUpWorktree(
     if (!check.ok)
       return {
         ok: false,
-        streamId,
+        swimlaneId,
         message: `Cannot attach worktree ${attachPath}: ${check.reason}. No changes made.`,
       };
-    enrichStream(blackboard, streamId, repoPath, attachPath, normalizedBase);
+    setSwimlaneRepo(blackboard, swimlaneId, repoPath, attachPath, normalizedBase);
     return {
       ok: true,
-      streamId,
+      swimlaneId,
       worktreePath: attachPath,
       branchName: check.branch,
       message: `Attached worktree ${attachPath} on branch ${check.branch}. Base branch recorded as ${normalizedBase}.`,
@@ -399,30 +399,30 @@ export async function executeSetUpWorktree(
   }
 
   let cleanupMessage = "";
-  if (stream.worktree_path && existsSync(stream.worktree_path)) {
+  if (swimlane.worktree_path && existsSync(swimlane.worktree_path)) {
     if (baseRef && !force) {
-      enrichStream(blackboard, streamId, repoPath, stream.worktree_path, normalizedBase);
+      setSwimlaneRepo(blackboard, swimlaneId, repoPath, swimlane.worktree_path, normalizedBase);
       return {
         ok: true,
-        streamId,
-        worktreePath: stream.worktree_path,
-        message: `Updated swimlane '${stream.name}' base branch to ${normalizedBase}. Worktree checkout was not changed.`,
+        swimlaneId,
+        worktreePath: swimlane.worktree_path,
+        message: `Updated swimlane '${swimlane.name}' base branch to ${normalizedBase}. Worktree checkout was not changed.`,
       };
     }
     if (!force) {
       return {
         ok: false,
-        streamId,
-        worktreePath: stream.worktree_path,
-        message: `Swimlane '${stream.name}' already has a worktree at ${stream.worktree_path}. No changes made. Pass force:true to mint a fresh worktree, or pass base_ref to update only the recorded merge target.`,
+        swimlaneId,
+        worktreePath: swimlane.worktree_path,
+        message: `Swimlane '${swimlane.name}' already has a worktree at ${swimlane.worktree_path}. No changes made. Pass force:true to mint a fresh worktree, or pass base_ref to update only the recorded merge target.`,
       };
     }
-    cleanupMessage = `Old worktree delinked at ${stream.worktree_path} (left on disk). `;
-  } else if (stream.worktree_path && stream.repo_path && stream.repo_path !== repoPath) {
-    cleanupMessage = `Old worktree left at ${stream.worktree_path} (switched from ${stream.repo_path}). `;
+    cleanupMessage = `Old worktree delinked at ${swimlane.worktree_path} (left on disk). `;
+  } else if (swimlane.worktree_path && swimlane.repo_path && swimlane.repo_path !== repoPath) {
+    cleanupMessage = `Old worktree left at ${swimlane.worktree_path} (switched from ${swimlane.repo_path}). `;
   }
 
-  const slug = slugify(stream.name);
+  const slug = slugify(swimlane.name);
   const nextNum = (await getHighestBranchNumber(repoPath)) + 1;
   const resolvedBranch = `${String(nextNum).padStart(3, "0")}-${slug}`;
 
@@ -435,10 +435,10 @@ export async function executeSetUpWorktree(
           for (let j = i; j >= 0; j--) {
             if (lines[j]!.startsWith("worktree ")) {
               const existingPath = lines[j]!.slice("worktree ".length);
-              enrichStream(blackboard, streamId, repoPath, existingPath, normalizedBase);
+              setSwimlaneRepo(blackboard, swimlaneId, repoPath, existingPath, normalizedBase);
               return {
                 ok: true,
-                streamId,
+                swimlaneId,
                 worktreePath: existingPath,
                 branchName: resolvedBranch,
                 message: `${cleanupMessage}Worktree already exists at ${existingPath} on branch ${resolvedBranch}. Base branch recorded as ${normalizedBase}`,
@@ -466,7 +466,7 @@ export async function executeSetUpWorktree(
         } catch {}
       }
     }
-    enrichStream(blackboard, streamId, repoPath, result.worktreePath, normalizedBase);
+    setSwimlaneRepo(blackboard, swimlaneId, repoPath, result.worktreePath, normalizedBase);
 
     let bootstrapSummary = "";
     try {
@@ -477,7 +477,7 @@ export async function executeSetUpWorktree(
 
     return {
       ok: true,
-      streamId,
+      swimlaneId,
       worktreePath: result.worktreePath,
       branchName: resolvedBranch,
       message: `${cleanupMessage}Worktree created at ${result.worktreePath} on branch ${resolvedBranch}${baseRefNote}${bootstrapSummary}`,
@@ -486,7 +486,7 @@ export async function executeSetUpWorktree(
     const msg = error instanceof Error ? error.message : String(error);
     return {
       ok: false,
-      streamId,
+      swimlaneId,
       message: `${cleanupMessage}Failed to create worktree: ${msg}`,
     };
   }

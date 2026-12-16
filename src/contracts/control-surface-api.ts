@@ -2,12 +2,7 @@ import type { AuthEvent, AuthPrompt, ModelThinkingLevel } from "@earendil-works/
 import type { Skill } from "@earendil-works/pi-coding-agent";
 import type { ShortcutActionId } from "../shortcuts/catalog.ts";
 import type { ShortcutBinding } from "../shortcuts/registry.ts";
-import type {
-  ClaudeSessionStatus,
-  PiSessionStatus,
-  StreamStatus,
-  StreamType,
-} from "./blackboard.ts";
+import type { ClaudeSessionStatus, SwimlaneStatus, SwimlaneType } from "./blackboard.ts";
 import type { ChatTimelineItem, MessageSource } from "./timeline.ts";
 import type {
   SendMessageToTmuxSessionFailureReason,
@@ -38,21 +33,35 @@ export interface WhatsAppRuntimeStatus {
   requiresManualAuth?: boolean;
 }
 
-export interface PiSessionModelInfo {
+export interface SwimlaneModelInfo {
   id: string;
   provider: string;
   modelId: string;
   thinkingLevel?: ModelThinkingLevel;
 }
 
-export interface PiSessionRuntimeStatus {
-  piSessionId: string;
+export interface SwimlaneSummary {
+  id: string;
+  name: string;
+  type: SwimlaneType;
+  status: SwimlaneStatus;
   sessionFile: string | null;
   messageCount: number;
   lastPromptAt: string | null;
   busy: boolean;
   isCompacting: boolean;
-  model?: PiSessionModelInfo;
+  model?: SwimlaneModelInfo;
+  cwd: string;
+  repoPath: string | null;
+  worktreePath: string | null;
+  baseBranch: string | null;
+  pinned: boolean;
+  userId: string | null;
+  sortOrder: string | null;
+  downstreamSessionCount: number;
+  createdAt: string;
+  closedAt: string | null;
+  closeReason: string | null;
   pendingModelId?: string;
   pendingThinkingLevel?: ModelThinkingLevel;
 }
@@ -72,44 +81,11 @@ export interface ClaudeSessionListItem {
   todoistTaskId: string | null;
   agentManaged: boolean;
   sessionEndReason: string | null;
-  streamId: string | null;
-  piSessionId: string | null;
+  swimlaneId: string | null;
   startedAt: string;
   endedAt: string | null;
   lastEventAt: string;
   lastToolStartedAt: string | null;
-}
-
-export interface PiOrchestratorStatus {
-  piSessionId: string;
-  streamId: string;
-  streamName: string | null;
-  messageCount: number;
-  busy: boolean;
-  isCompacting: boolean;
-  pendingModelId?: string;
-  pendingThinkingLevel?: ModelThinkingLevel;
-}
-
-export interface PiMultiSessionStatus {
-  default: PiSessionRuntimeStatus | null;
-  orchestrators: PiOrchestratorStatus[];
-}
-
-export interface StreamSummary {
-  id: string;
-  name: string;
-  type: StreamType;
-  status: StreamStatus;
-  pinned: boolean;
-  closedAt?: string;
-  repoPath?: string;
-  worktreePath?: string;
-  piSessionId?: string;
-  piSessionStatus?: PiSessionStatus;
-  model?: PiSessionModelInfo;
-  sessionCount: number;
-  createdAt: string;
 }
 
 export type ShortcutBindingsConfig = Partial<Record<ShortcutActionId, ShortcutBinding[]>>;
@@ -118,10 +94,10 @@ export interface StatusResponse {
   ok: true;
   pid: number;
   uptime: number;
-  piAgent: PiMultiSessionStatus;
+  defaultSwimlaneId: string | null;
   whatsapp: WhatsAppRuntimeStatus;
   blackboard: BlackboardHealth;
-  streams?: StreamSummary[];
+  swimlanes: SwimlaneSummary[];
   shortcuts: ShortcutBindingsConfig;
 }
 
@@ -130,7 +106,7 @@ export interface MessageRequest {
   source?: MessageSource;
   metadata?: Record<string, unknown>;
   images?: Array<{ data: string; mimeType: string }>;
-  targetPiSessionId?: string;
+  targetSwimlaneId?: string;
 }
 
 export interface ModelListItem {
@@ -178,7 +154,7 @@ export interface CreateSwimlaneRequest {
   name?: string;
   cwd?: string;
   message?: string;
-  sourcePiSessionId?: string;
+  sourceSwimlaneId?: string;
 }
 
 export interface ClaudeHookPayload {
@@ -210,8 +186,8 @@ export interface SessionsListResponse {
 export interface DownstreamSessionItem {
   sessionId: string;
   status: ClaudeSessionStatus;
-  streamId: string | null;
-  streamName: string | null;
+  swimlaneId: string | null;
+  swimlaneName: string | null;
   tmuxSession: string | null;
   cwd: string | null;
   taskDescription: string | null;
@@ -243,11 +219,11 @@ export interface SessionDetailResponse {
   tmux?: TmuxSessionInspection | null;
 }
 
-export const STREAMS_HISTORY_DEFAULT_VISIBLE_ROW_LIMIT = 30;
-export const STREAMS_HISTORY_MAX_VISIBLE_ROW_LIMIT = 200;
-export type StreamsHistoryLimit = number | "all";
+export const SWIMLANES_HISTORY_DEFAULT_VISIBLE_ROW_LIMIT = 30;
+export const SWIMLANES_HISTORY_MAX_VISIBLE_ROW_LIMIT = 200;
+export type SwimlanesHistoryLimit = number | "all";
 
-export interface StreamsHistoryResponse {
+export interface SwimlanesHistoryResponse {
   items: ChatTimelineItem[];
   userMessageIndex?: UserMessageIndexEntry[];
   historyPosition?: ConversationEventPosition;
@@ -305,7 +281,7 @@ export interface DirectoryCompletionsResponse {
 }
 
 export interface SessionSearchResponse {
-  matches: Array<{ piSessionId: string; matchCount: number }>;
+  matches: Array<{ swimlaneId: string; matchCount: number }>;
 }
 
 export interface AuthProvider {
@@ -339,12 +315,9 @@ export interface StopResponse {
   message: string;
 }
 
-export interface PiSessionInterruptResponse {
-  ok: boolean;
-  piSessionId?: string;
-  signaledSessions?: number;
-  error?: string;
-}
+export type SwimlaneInterruptResponse =
+  | { ok: true; id: string; signaledSessions: number }
+  | { ok: false; error: string };
 
 export type CronTickAction = "enqueued" | "skipped";
 export type CronTickReason =
@@ -389,7 +362,7 @@ export const CONTROL_SURFACE_ENDPOINTS = {
     path: "/api/sessions/:sessionId",
     auth: "none",
   },
-  streamsHistory: {
+  swimlanesHistory: {
     method: "GET",
     path: "/api/streams/history",
     auth: "none",
@@ -439,19 +412,24 @@ export const CONTROL_SURFACE_ENDPOINTS = {
     path: "/cron/tick",
     auth: "bearer",
   },
-  piSessions: {
+  swimlaneSessions: {
     method: "GET",
-    path: "/api/pi-sessions/:piSessionId/sessions",
+    path: "/api/streams/:id/sessions",
     auth: "none",
   },
-  piSessionInterrupt: {
+  swimlaneInterrupt: {
     method: "POST",
-    path: "/api/pi-sessions/:piSessionId/interrupt",
+    path: "/api/streams/:id/interrupt",
     auth: "bearer",
   },
-  piSessionModel: {
+  swimlaneMove: {
+    method: "POST",
+    path: "/api/streams/:id/move",
+    auth: "bearer",
+  },
+  swimlaneModel: {
     method: "PUT",
-    path: "/api/pi-sessions/:piSessionId/model",
+    path: "/api/streams/:id/model",
     auth: "bearer",
   },
   directoryCompletions: {
@@ -464,19 +442,19 @@ export const CONTROL_SURFACE_ENDPOINTS = {
     path: "/api/session-search",
     auth: "none",
   },
-  streamsPrune: {
+  swimlanePrune: {
     method: "POST",
-    path: "/api/streams/prune",
+    path: "/api/streams/:id/prune",
     auth: "bearer",
   },
-  streamsFork: {
+  swimlaneFork: {
     method: "POST",
-    path: "/api/streams/fork",
+    path: "/api/streams/:id/fork",
     auth: "bearer",
   },
-  streamsCompact: {
+  swimlaneCompact: {
     method: "POST",
-    path: "/api/streams/compact",
+    path: "/api/streams/:id/compact",
     auth: "bearer",
   },
 } as const;

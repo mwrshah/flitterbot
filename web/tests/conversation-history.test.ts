@@ -8,7 +8,7 @@ import {
   surfaceQueryKey,
   upsertNewestHistoryItems,
 } from "../src/lib/conversation-history.ts";
-import type { ChatTimelineMessage, StreamsHistoryResponse } from "../src/lib/types.ts";
+import type { ChatTimelineMessage, SwimlanesHistoryResponse } from "../src/lib/types.ts";
 
 function message(id: string, content = id): ChatTimelineMessage {
   return {
@@ -27,12 +27,12 @@ function userMessage(id: string, content = id): ChatTimelineMessage {
 test("history recovery preserves an in-flight initial query", async () => {
   const sessionId = "session";
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  let resolveRequest: ((data: StreamsHistoryResponse) => void) | undefined;
+  let resolveRequest: ((data: SwimlanesHistoryResponse) => void) | undefined;
   let requestCount = 0;
   const options = infiniteQueryOptions({
     queryKey: historyQueryKey(sessionId),
     queryFn: ({ signal }) =>
-      new Promise<StreamsHistoryResponse>((resolve, reject) => {
+      new Promise<SwimlanesHistoryResponse>((resolve, reject) => {
         requestCount++;
         resolveRequest = resolve;
         signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
@@ -72,7 +72,7 @@ test("history recovery discards old pagination before refreshing the newest snap
     getPreviousPageParam: (firstPage) => firstPage.olderPageCursor ?? undefined,
   });
   const initial = await queryClient.ensureInfiniteQueryData(options);
-  queryClient.setQueryData<InfiniteData<StreamsHistoryResponse, string | undefined>>(
+  queryClient.setQueryData<InfiniteData<SwimlanesHistoryResponse, string | undefined>>(
     historyQueryKey(sessionId),
     {
       pages: [{ items: [message("older")] }, initial.pages[0]!],
@@ -82,9 +82,9 @@ test("history recovery discards old pagination before refreshing the newest snap
 
   await refreshHistorySnapshot(queryClient, sessionId);
 
-  const result = queryClient.getQueryData<InfiniteData<StreamsHistoryResponse, string | undefined>>(
-    historyQueryKey(sessionId),
-  )!;
+  const result = queryClient.getQueryData<
+    InfiniteData<SwimlanesHistoryResponse, string | undefined>
+  >(historyQueryKey(sessionId))!;
   assert.deepEqual(
     result.pages.map((page) => page.items.map((item) => item.id)),
     [["newest-2"]],
@@ -177,13 +177,13 @@ test("history live upserts maintain capped previews without duplicate IDs", () =
 test("surface live events survive an initial-query race without duplication", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const requests: Array<{
-    resolve: (data: StreamsHistoryResponse) => void;
+    resolve: (data: SwimlanesHistoryResponse) => void;
     reject: (error: Error) => void;
   }> = [];
   const options = infiniteQueryOptions({
     queryKey: surfaceQueryKey,
     queryFn: ({ signal }) =>
-      new Promise<StreamsHistoryResponse>((resolve, reject) => {
+      new Promise<SwimlanesHistoryResponse>((resolve, reject) => {
         requests.push({ resolve, reject });
         signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
       }),
@@ -204,7 +204,7 @@ test("surface live events survive an initial-query race without duplication", as
 
   await Promise.all([initialLoad, firstVersion, replacement, secondEvent]);
   const result =
-    queryClient.getQueryData<InfiniteData<StreamsHistoryResponse, string | undefined>>(
+    queryClient.getQueryData<InfiniteData<SwimlanesHistoryResponse, string | undefined>>(
       surfaceQueryKey,
     )!;
   assert.deepEqual(

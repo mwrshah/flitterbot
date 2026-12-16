@@ -2,17 +2,17 @@ import type {
   ConversationSnippet,
   DefaultConversationSnippet,
 } from "../blackboard/query-messages.ts";
-import type { StreamRow } from "../contracts/index.ts";
+import type { SwimlaneRow } from "../contracts/index.ts";
 
 export type ClassifierPrompts = {
   systemPrompt: string;
   userPrompt: string;
 };
 
-function formatStreamHeader(ws: StreamRow, label?: string): string {
+function formatSwimlaneHeader(swimlane: SwimlaneRow, label?: string): string {
   const marker = label ? ` ${label}` : "";
-  const lines = [`\n### Name: ${ws.name}${marker}`, `- stream_id: "${ws.id}"`];
-  if (ws.repo_path) lines.push(`    repo: ${ws.repo_path}`);
+  const lines = [`\n### Name: ${swimlane.name}${marker}`, `- swimlane_id: "${swimlane.id}"`];
+  if (swimlane.repo_path) lines.push(`    repo: ${swimlane.repo_path}`);
   return lines.join("\n");
 }
 
@@ -38,29 +38,29 @@ function truncate(text: string, max: number = SNIPPET_MAX_CHARS): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
-function findLastAgentResponseStream(
+function findLastAgentResponseSwimlane(
   recentConversation: Map<string, ConversationSnippet[]>,
 ): string | null {
-  let latestWsId: string | null = null;
+  let latestSwimlaneId: string | null = null;
   let latestTime = "";
-  for (const [wsId, snippets] of recentConversation) {
+  for (const [swimlaneId, snippets] of recentConversation) {
     for (const s of snippets) {
       if (s.direction === "outbound" && s.created_at > latestTime) {
         latestTime = s.created_at;
-        latestWsId = wsId;
+        latestSwimlaneId = swimlaneId;
       }
     }
   }
-  return latestWsId;
+  return latestSwimlaneId;
 }
 
-function formatStreamWithConversation(
-  ws: StreamRow,
+function formatSwimlaneWithConversation(
+  swimlane: SwimlaneRow,
   snippets: ConversationSnippet[] | undefined,
   isLastAgentResponse: boolean,
 ): string {
   const marker = isLastAgentResponse ? " ← last agent response" : "";
-  const header = formatStreamHeader(ws, marker || undefined);
+  const header = formatSwimlaneHeader(swimlane, marker || undefined);
   if (!snippets || snippets.length === 0) return header;
 
   const messageLines = snippets.map((s) => {
@@ -82,7 +82,7 @@ function formatDefaultConversation(snippets: DefaultConversationSnippet[]): stri
 
 export const ROUTER_CLASSIFIER_SYSTEM_PROMPT = `Decide whether to send the user's message to an existing open swimlane or to the default agent.
 
-Return stream_id: null when the default agent should handle it. Otherwise return the matching swimlane ID.
+Return swimlane_id: null when the default agent should handle it. Otherwise return the matching swimlane ID.
 
 You will be shown the last few messages in each open swimlane and in the default agent conversation. Recent conversation snippets are shown newest first, in reverse chronological order.
 
@@ -90,27 +90,27 @@ Rules:
 1. Use swimlane names and conversation snippets to identify the target of a follow-up, not to infer permission to reuse a swimlane for a new ask.
 2. Route to an existing swimlane only for a user-directed follow-up or clarification on an existing ask with a clear target. New asks go to the default agent for a new swimlane, even when they share the same repository or topic as existing work.
 3. Route short replies like "yes", "sure", or "do it" only when they clearly answer an existing swimlane's question. Check the default conversation too. Recency alone is not enough when the target is ambiguous.
-4. If the user asks to start new work, create a new swimlane, or do something that does not belong to an existing swimlane, return stream_id: null.
-5. If the message is exactly /clear, /reload, or /compact, including /compact with instructions, return stream_id: null.
-6. When unsure, return stream_id: null to fall back to the default agent.
+4. If the user asks to start new work, create a new swimlane, or do something that does not belong to an existing swimlane, return swimlane_id: null.
+5. If the message is exactly /clear, /reload, or /compact, including /compact with instructions, return swimlane_id: null.
+6. When unsure, return swimlane_id: null to fall back to the default agent.
 
-Respond with ONLY a JSON object containing "stream_id" and "reason".`;
+Respond with ONLY a JSON object containing "swimlane_id" and "reason".`;
 
 export function buildClassificationPrompts(
   message: string,
-  streams: StreamRow[],
+  swimlanes: SwimlaneRow[],
   recentConversation: Map<string, ConversationSnippet[]>,
   defaultConversation: DefaultConversationSnippet[] = [],
 ): ClassifierPrompts {
-  const latestAgentStreamId = findLastAgentResponseStream(recentConversation);
-  const streamBlock =
-    streams.length > 0
-      ? streams
-          .map((ws) =>
-            formatStreamWithConversation(
-              ws,
-              recentConversation.get(ws.id),
-              ws.id === latestAgentStreamId,
+  const latestAgentSwimlaneId = findLastAgentResponseSwimlane(recentConversation);
+  const swimlaneBlock =
+    swimlanes.length > 0
+      ? swimlanes
+          .map((swimlane) =>
+            formatSwimlaneWithConversation(
+              swimlane,
+              recentConversation.get(swimlane.id),
+              swimlane.id === latestAgentSwimlaneId,
             ),
           )
           .join("\n")
@@ -121,7 +121,7 @@ export function buildClassificationPrompts(
   return {
     systemPrompt: ROUTER_CLASSIFIER_SYSTEM_PROMPT,
     userPrompt: `## Open swimlanes — recent messages newest first
-${streamBlock}
+${swimlaneBlock}
 
 ## Default agent conversation — recent messages newest first
 ${defaultBlock}

@@ -20,7 +20,7 @@ import type { FlitterbotApiClient } from "@/lib/api";
 import { skillsQueryOptions, statusQueryOptions, userConfigQueryOptions } from "@/lib/queries";
 import type { SettingsStore } from "@/lib/settings-store";
 import { ShortcutsProvider } from "@/lib/shortcuts";
-import { getStreamShortcutTargets } from "@/lib/stream-route-targets";
+import { getSwimlaneShortcutTargets } from "@/lib/swimlane-route-targets";
 import type { StatusResponse } from "@/lib/types";
 import type { FlitterbotWsClient } from "@/lib/ws";
 import type { WsConnectionStore } from "@/lib/ws-connection-store";
@@ -101,8 +101,8 @@ function useShortcutStatus(apiClient: FlitterbotApiClient) {
     ...statusQueryOptions(apiClient),
     retry: 1,
     select: (d) => ({
-      piAgent: d.piAgent,
-      streams: d.streams,
+      defaultSwimlaneId: d.defaultSwimlaneId,
+      swimlanes: d.swimlanes,
       shortcuts: d.shortcuts,
     }),
   });
@@ -115,19 +115,21 @@ function useShortcutStatus(apiClient: FlitterbotApiClient) {
   return data;
 }
 
-function RootShortcuts({ streamPaths }: { streamPaths: string[] }) {
+function RootShortcuts({ swimlanePaths }: { swimlanePaths: string[] }) {
   useWhyDidYouRender?.("RootShortcuts", {});
-  useGlobalShortcuts({ streamPaths });
+  useGlobalShortcuts({ swimlanePaths });
   return null;
 }
 
-function useStreamPaths(status: Pick<StatusResponse, "piAgent" | "streams"> | undefined): string[] {
+function useSwimlanePaths(
+  status: Pick<StatusResponse, "defaultSwimlaneId" | "swimlanes"> | undefined,
+): string[] {
   return useMemo(
     () =>
-      getStreamShortcutTargets(status?.piAgent?.default?.piSessionId, status?.streams).map(
+      getSwimlaneShortcutTargets(status?.defaultSwimlaneId, status?.swimlanes).map(
         ({ path }) => path,
       ),
-    [status?.piAgent?.default?.piSessionId, status?.streams],
+    [status?.defaultSwimlaneId, status?.swimlanes],
   );
 }
 
@@ -136,7 +138,7 @@ function RootComponent() {
   useWhyDidYouRender?.("RootComponent", {});
   const { resolvedTheme } = useTheme();
   const shortcutStatus = useShortcutStatus(apiClient);
-  const streamPaths = useStreamPaths(shortcutStatus);
+  const swimlanePaths = useSwimlanePaths(shortcutStatus);
   const shell = useMemo(() => <AppShell />, []);
 
   useEffect(() => startRealtime(), [startRealtime]);
@@ -150,7 +152,7 @@ function RootComponent() {
   return (
     <RootDocument resolvedTheme={resolvedTheme}>
       <ShortcutsProvider overrides={shortcutStatus?.shortcuts}>
-        <RootShortcuts streamPaths={streamPaths} />
+        <RootShortcuts swimlanePaths={swimlanePaths} />
         {shell}
       </ShortcutsProvider>
     </RootDocument>

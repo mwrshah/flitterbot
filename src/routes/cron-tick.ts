@@ -34,7 +34,7 @@ export function handleCronTickRoute(
     return sendJson(res, 401, { ok: false, error: "unauthorized" });
   }
 
-  const defaultPi = runtime.sessionManager.getDefault();
+  const defaultPi = runtime.swimlaneManager.getDefault();
   if (!defaultPi) {
     return skip(res, "pi_ended");
   }

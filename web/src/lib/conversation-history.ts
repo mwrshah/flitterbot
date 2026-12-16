@@ -5,26 +5,26 @@ import type {
   ConversationEventPosition,
   TurnQueueSnapshot,
 } from "../../../src/contracts/websocket.ts";
-import type { ChatTimelineItem, StreamsHistoryResponse } from "./types";
+import type { ChatTimelineItem, SwimlanesHistoryResponse } from "./types";
 
-export type ConversationHistoryPage = StreamsHistoryResponse & { pruneRevision?: number };
+export type ConversationHistoryPage = SwimlanesHistoryResponse & { pruneRevision?: number };
 
 export const surfaceQueryKey = ["surface-timeline"] as const;
 
-export function historyQueryKey(sessionId: string | undefined) {
-  return ["streams-history", sessionId ?? "default", "agent"] as const;
+export function historyQueryKey(swimlaneId: string) {
+  return ["swimlanes-history", swimlaneId, "agent"] as const;
 }
 
-export function findHistoryQueryKey(sessionId: string) {
-  return [...historyQueryKey(sessionId), "find"] as const;
+export function findHistoryQueryKey(swimlaneId: string) {
+  return [...historyQueryKey(swimlaneId), "find"] as const;
 }
 
 export function latestHistoryPosition(
   queryClient: QueryClient,
-  sessionId: string,
+  swimlaneId: string,
 ): ConversationEventPosition | undefined {
-  const data = queryClient.getQueryData<InfiniteData<StreamsHistoryResponse, string | undefined>>(
-    historyQueryKey(sessionId),
+  const data = queryClient.getQueryData<InfiniteData<SwimlanesHistoryResponse, string | undefined>>(
+    historyQueryKey(swimlaneId),
   );
   const position = data?.pages.at(-1)?.historyPosition;
   return position ? { ...position } : undefined;
@@ -32,13 +32,13 @@ export function latestHistoryPosition(
 
 export async function refreshHistorySnapshot(
   queryClient: QueryClient,
-  sessionId: string,
+  swimlaneId: string,
   reason?: "prune",
 ): Promise<void> {
-  const queryKey = historyQueryKey(sessionId);
+  const queryKey = historyQueryKey(swimlaneId);
   const previous =
-    queryClient.getQueryData<InfiniteData<StreamsHistoryResponse, string | undefined>>(queryKey);
-  queryClient.setQueryData<InfiniteData<StreamsHistoryResponse, string | undefined>>(
+    queryClient.getQueryData<InfiniteData<SwimlanesHistoryResponse, string | undefined>>(queryKey);
+  queryClient.setQueryData<InfiniteData<SwimlanesHistoryResponse, string | undefined>>(
     queryKey,
     (current) => {
       const newestPage = current?.pages.at(-1);
@@ -46,7 +46,7 @@ export async function refreshHistorySnapshot(
       return { pages: [newestPage], pageParams: [undefined] };
     },
   );
-  void queryClient.resetQueries({ queryKey: findHistoryQueryKey(sessionId), exact: true });
+  void queryClient.resetQueries({ queryKey: findHistoryQueryKey(swimlaneId), exact: true });
   try {
     await queryClient.refetchQueries({ queryKey, exact: true }, { throwOnError: true });
     if (reason === "prune") {
@@ -71,11 +71,11 @@ export async function refreshHistorySnapshot(
 
 export function applyTurnQueueSnapshot(
   queryClient: QueryClient,
-  sessionId: string,
+  swimlaneId: string,
   snapshot: TurnQueueSnapshot,
 ): void {
-  queryClient.setQueryData<InfiniteData<StreamsHistoryResponse, string | undefined>>(
-    historyQueryKey(sessionId),
+  queryClient.setQueryData<InfiniteData<SwimlanesHistoryResponse, string | undefined>>(
+    historyQueryKey(swimlaneId),
     (current) => {
       if (!current?.pages.length) return current;
       const newestIndex = current.pages.length - 1;
@@ -90,11 +90,11 @@ export function applyTurnQueueSnapshot(
 
 function updateNewestHistoryPage(
   queryClient: QueryClient,
-  sessionId: string,
-  update: (page: StreamsHistoryResponse) => StreamsHistoryResponse,
+  swimlaneId: string,
+  update: (page: SwimlanesHistoryResponse) => SwimlanesHistoryResponse,
 ): void {
-  queryClient.setQueryData<InfiniteData<StreamsHistoryResponse, string | undefined>>(
-    historyQueryKey(sessionId),
+  queryClient.setQueryData<InfiniteData<SwimlanesHistoryResponse, string | undefined>>(
+    historyQueryKey(swimlaneId),
     (current) => {
       if (!current?.pages.length) return current;
       const newestIndex = current.pages.length - 1;
@@ -109,7 +109,7 @@ function updateNewestHistoryPage(
 }
 
 function upsertNewestSurfaceItem(queryClient: QueryClient, incoming: ChatTimelineItem): void {
-  queryClient.setQueryData<InfiniteData<StreamsHistoryResponse, string | undefined>>(
+  queryClient.setQueryData<InfiniteData<SwimlanesHistoryResponse, string | undefined>>(
     surfaceQueryKey,
     (current) => {
       if (!current?.pages.length) return current;
@@ -194,11 +194,11 @@ export function createSurfaceLiveUpdater(
 
 export function upsertNewestHistoryItems(
   queryClient: QueryClient,
-  sessionId: string,
+  swimlaneId: string,
   incoming: ChatTimelineItem[],
 ): void {
   if (!incoming.length) return;
-  updateNewestHistoryPage(queryClient, sessionId, (page) => {
+  updateNewestHistoryPage(queryClient, swimlaneId, (page) => {
     const indexes = new Map(page.items.map((item, index) => [item.id, index]));
     const items = [...page.items];
     let userMessageIndex = page.userMessageIndex;

@@ -1,6 +1,6 @@
 import type { SkillPickerItem } from "@/lib/types";
 
-export type InternalCommandScope = "default-stream" | "work-stream" | "surface";
+export type InternalCommandScope = "default" | "orchestrator" | "surface";
 
 export const INTERNAL_COMMANDS: SkillPickerItem[] = [
   {
@@ -30,17 +30,17 @@ const CLEAR_COMMAND: SkillPickerItem = {
   kind: "command",
 };
 
-const NEW_STREAM_COMMAND: SkillPickerItem = {
-  name: "new-stream",
+const NEW_SWIMLANE_COMMAND: SkillPickerItem = {
+  name: "new-swimlane",
   description: "Start a new work swimlane",
   disableModelInvocation: true,
   kind: "command",
 };
 
 const CONTEXTUAL_COMMANDS: Record<InternalCommandScope, SkillPickerItem[]> = {
-  "default-stream": [NEW_STREAM_COMMAND],
-  "work-stream": [],
-  surface: [CLEAR_COMMAND, NEW_STREAM_COMMAND],
+  default: [NEW_SWIMLANE_COMMAND],
+  orchestrator: [],
+  surface: [CLEAR_COMMAND, NEW_SWIMLANE_COMMAND],
 };
 
 export function getInternalCommandsForScope(scope: InternalCommandScope): SkillPickerItem[] {

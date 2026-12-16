@@ -410,11 +410,10 @@ type MessageInputProps = {
   placeholder?: string;
   rows?: number;
   autoFocus?: boolean;
-  streamId?: string;
+  swimlaneId?: string;
   fillHeight?: boolean;
   draftKey?: string;
   showModelSelector?: boolean;
-  modelSelectorPiSessionId?: string;
   selectedModelId?: string;
   selectedThinkingLevel?: ModelThinkingLevel;
   isSessionBusy?: boolean;
@@ -439,11 +438,10 @@ export const MessageInput = memo(function MessageInput({
   placeholder = "Press i to jump here · / for skills · @ for paths",
   rows = 2,
   autoFocus = false,
-  streamId,
+  swimlaneId,
   fillHeight = false,
   draftKey,
   showModelSelector = true,
-  modelSelectorPiSessionId,
   selectedModelId,
   selectedThinkingLevel,
   isSessionBusy = false,
@@ -591,7 +589,7 @@ export const MessageInput = memo(function MessageInput({
     valueRef: draftRef,
     setValue: setDraftAndStore,
     internalCommandScope,
-    streamId,
+    swimlaneId,
     onBeforeValueChange: clearHoverSendAction,
   });
 
@@ -688,7 +686,7 @@ export const MessageInput = memo(function MessageInput({
   );
 
   const handleDrop = useCallback(
-    (event: DragEvent<HTMLDivElement>) => {
+    (event: DragEvent<HTMLFormElement>) => {
       event.preventDefault();
       if (disabled) return;
       if (event.dataTransfer?.files?.length) {
@@ -698,7 +696,7 @@ export const MessageInput = memo(function MessageInput({
     [addImageFiles, disabled],
   );
 
-  const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
+  const handleDragOver = useCallback((event: DragEvent<HTMLFormElement>) => {
     event.preventDefault();
   }, []);
 
@@ -820,8 +818,9 @@ export const MessageInput = memo(function MessageInput({
   }, [onQueuedTurnsHeightChange, pendingImages.length, queuedTurns.length]);
 
   return (
-    <div
+    <form
       className={fillHeight ? "h-full flex flex-col min-h-0" : "shrink-0"}
+      onSubmit={(event) => event.preventDefault()}
       onDrop={handleDrop}
       onDragOver={handleDragOver}
     >
@@ -1008,12 +1007,12 @@ export const MessageInput = memo(function MessageInput({
             />
           )}
           <div ref={toolbarRef} className="absolute right-2 bottom-2 flex items-center gap-1.5">
-            {!recoveryKind && showModelSelector && modelSelectorPiSessionId && (
+            {!recoveryKind && showModelSelector && swimlaneId && (
               <ModelSelector
                 composerRef={textareaRef}
                 disabled={disabled || isSending}
                 subdued={!shouldShowHoverButtons}
-                piSessionId={modelSelectorPiSessionId}
+                swimlaneId={swimlaneId}
                 selectedModelId={selectedModelId}
                 selectedThinkingLevel={selectedThinkingLevel}
               />
@@ -1067,6 +1066,6 @@ export const MessageInput = memo(function MessageInput({
           </div>
         </div>
       </div>
-    </div>
+    </form>
   );
 });
