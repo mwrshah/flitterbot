@@ -225,7 +225,7 @@ type PickerCursor = {
 };
 
 const swimlaneRowClass =
-  "data-[search-selected=true]:bg-background-hover data-[search-selected=true]:text-text data-dragging:opacity-0 data-drop-blocked:opacity-35";
+  "data-[search-selected=true]:bg-background-hover data-[search-selected=true]:text-text";
 const EMPTY_SESSION_MATCH_COUNTS = new Map<string, number>();
 
 function getAdjacentPickerIndex(current: number, direction: 1 | -1, length: number): number {
@@ -298,6 +298,7 @@ const SwimlaneRow = memo(function SwimlaneRow({
             to="/$id"
             params={{ id: swimlaneId }}
             onClick={onLinkClick}
+            draggable={false}
             data-search-key={row.swimlaneId}
             className={cn(
               "group flex items-center justify-between px-2 py-1.5 rounded-md text-sm transition-colors",
@@ -338,6 +339,7 @@ const SwimlaneRow = memo(function SwimlaneRow({
           to="/$id"
           params={{ id: swimlaneId }}
           onClick={onLinkClick}
+          draggable={false}
           data-search-key={row.swimlaneId}
           className={cn(
             "group flex items-center gap-2 px-2 py-1.5 rounded-md text-sm transition-colors",
@@ -470,18 +472,24 @@ const SwimlaneRows = memo(function SwimlaneRows({
 }) {
   useWhyDidYouRender?.("SwimlaneRows", {});
   const renderRow = (row: SidebarSwimlaneRow) => (
-    <SwimlaneRow
+    <div
       key={row.swimlaneId}
-      row={row}
-      active={currentSwimlaneId === row.swimlaneId}
-      shortcut={swimlaneShortcuts.get(row.swimlaneId)}
-      actionsDisabled={actionsDisabled}
-      onLinkClick={onLinkClick}
-      pinSwimlane={pinSwimlane}
-      renameSwimlane={renameSwimlane}
-      reopenSwimlane={reopenSwimlane}
-      closeSwimlane={closeSwimlane}
-    />
+      data-swimlane-id={row.swimlaneId}
+      draggable={!row.primary && !actionsDisabled}
+      className="data-dragging:opacity-0 data-drop-blocked:opacity-35"
+    >
+      <SwimlaneRow
+        row={row}
+        active={currentSwimlaneId === row.swimlaneId}
+        shortcut={swimlaneShortcuts.get(row.swimlaneId)}
+        actionsDisabled={actionsDisabled}
+        onLinkClick={onLinkClick}
+        pinSwimlane={pinSwimlane}
+        renameSwimlane={renameSwimlane}
+        reopenSwimlane={reopenSwimlane}
+        closeSwimlane={closeSwimlane}
+      />
+    </div>
   );
 
   return (

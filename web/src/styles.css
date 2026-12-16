@@ -540,3 +540,8 @@
   opacity: 0.85;
   transition: none;
 }
+
+.swimlane-list > [data-drop-blocked] > a,
+.swimlane-list:has(> [data-dragging]) > [data-swimlane-id] > a {
+  pointer-events: none;
+}

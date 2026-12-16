@@ -3,7 +3,7 @@ import { type SwimlaneMove, swimlaneGap, swimlaneSiblings } from "@/lib/swimlane
 import type { SwimlaneSummary } from "@/lib/types";
 
 function rowAt(target: EventTarget) {
-  return target instanceof Element ? target.closest<HTMLAnchorElement>("a[data-search-key]") : null;
+  return target instanceof Element ? target.closest<HTMLElement>("[data-swimlane-id]") : null;
 }
 
 function showDragPreview(source: HTMLAnchorElement, event: DragEvent, slots: (Element | null)[]) {
@@ -11,6 +11,7 @@ function showDragPreview(source: HTMLAnchorElement, event: DragEvent, slots: (El
   const rect = source.getBoundingClientRect();
   const preview = source.cloneNode(true) as HTMLAnchorElement;
   preview.removeAttribute("id");
+  preview.removeAttribute("href");
   preview.removeAttribute("data-search-key");
   preview.inert = true;
   preview.classList.add("swimlane-drag-preview");
@@ -46,9 +47,9 @@ export function useSwimlaneDrag(
   move: (variables: SwimlaneMove) => void,
 ) {
   const drag = useRef<{
-    source: HTMLAnchorElement;
+    source: HTMLElement;
     gap: ReturnType<typeof swimlaneGap>;
-    marker: HTMLAnchorElement | null;
+    marker: HTMLElement | null;
     blocked: HTMLElement[];
     preview: ReturnType<typeof showDragPreview>;
   } | null>(null);
@@ -70,7 +71,7 @@ export function useSwimlaneDrag(
     const row = rowAt(event.target);
     if (!current || !row || disabled) return;
     const previous = current.gap.position;
-    if (!current.gap.over(row.dataset.searchKey ?? "")) return;
+    if (!current.gap.over(row.dataset.swimlaneId ?? "")) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
     if (previous === current.gap.position) return;
@@ -83,25 +84,25 @@ export function useSwimlaneDrag(
   return {
     onDragStart(event: DragEvent) {
       const source = rowAt(event.target);
-      const id = source?.dataset.searchKey;
+      const id = source?.dataset.swimlaneId;
       if (!source || !id) return;
+      const link = source.querySelector<HTMLAnchorElement>("a[data-search-key]");
       const ids = swimlaneSiblings(lanes, id);
-      if (disabled || ids.length < 2 || source.querySelector("input")) {
+      if (!link || disabled || ids.length < 2 || source.querySelector("input")) {
         event.preventDefault();
         return;
       }
       const allowed = new Set(ids);
       const blocked: HTMLElement[] = [];
       const slots: (Element | null)[] = [];
-      for (const row of event.currentTarget.querySelectorAll<HTMLElement>("a[data-search-key]")) {
-        if (allowed.has(row.dataset.searchKey ?? "")) {
+      for (const row of event.currentTarget.querySelectorAll<HTMLElement>("[data-swimlane-id]")) {
+        if (allowed.has(row.dataset.swimlaneId ?? "")) {
           slots.push(row.querySelector("[data-row-slot]"));
         } else {
           row.dataset.dropBlocked = "true";
           blocked.push(row);
         }
       }
-      event.dataTransfer.clearData();
       event.dataTransfer.setData("application/x-flitterbot-swimlane", id);
       event.dataTransfer.effectAllowed = "move";
       drag.current = {
@@ -109,7 +110,7 @@ export function useSwimlaneDrag(
         gap: swimlaneGap(ids, id),
         marker: null,
         blocked,
-        preview: showDragPreview(source, event, slots),
+        preview: showDragPreview(link, event, slots),
       };
       source.dataset.dragging = "true";
     },
