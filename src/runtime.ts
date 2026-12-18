@@ -991,7 +991,6 @@ export class ControlSurfaceRuntime {
       item.source === "web" || item.source === "whatsapp"
         ? this.prepareDatetimeInjection(swimlaneId, item.text)
         : { text: item.text };
-    const itemRemoteJid = extractRemoteJid(item.metadata);
 
     this.log(
       `processing queue item ${item.id} source=${item.source} type=${managed.type} swimlane=${managed.swimlaneId} text=${item.text.slice(0, 80)}...`,
@@ -1046,6 +1045,8 @@ export class ControlSurfaceRuntime {
         this.wsHub.broadcast(surfacedPayload);
       }
 
+      if (item.source !== "whatsapp") return;
+
       const surfaceText = managed.swimlaneName
         ? `*[${managed.swimlaneName}]* ${finalText}`
         : finalText;
@@ -1064,7 +1065,7 @@ export class ControlSurfaceRuntime {
           command: "send",
           text: waText,
           contextRef: undefined,
-          ...(targetUserId ? { targetUserId } : { remoteJid: itemRemoteJid }),
+          ...(targetUserId ? { targetUserId } : { remoteJid: extractRemoteJid(item.metadata) }),
         });
       } catch (error) {
         this.log(
@@ -2506,24 +2507,6 @@ export class ControlSurfaceRuntime {
           images: Array.isArray(payload.images) ? payload.images : undefined,
           serverMessageId,
         });
-
-        const MAX_USER_WA_LENGTH = 30_000;
-        try {
-          const wsLabel = routerMeta.swimlane_name ? `*[${routerMeta.swimlane_name}]* ` : "";
-          const userText =
-            payload.text.length > MAX_USER_WA_LENGTH
-              ? `${payload.text.slice(0, MAX_USER_WA_LENGTH)}\n\n[...truncated — full message in web client]`
-              : payload.text;
-          await this.sendWhatsAppCommand({
-            command: "send",
-            text: `${wsLabel}*User (web):*\n---\n${userText}`,
-            contextRef: undefined,
-          });
-        } catch (error) {
-          this.log(
-            `mirror web message to WhatsApp failed (len=${payload.text.length}): ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         this.log(`WS message enqueue failed for client ${client.id}: ${reason}`);
