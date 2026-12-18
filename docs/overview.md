@@ -35,7 +35,7 @@ Only sessions with `FLITTERBOT_AGENT_MANAGED=1` are tracked — set automaticall
 
 ### Output Surfacing
 
-Pi's final text each turn auto-surfaces to WhatsApp and web — no tool call needed. Web messages mirror to WhatsApp (`*User (web):*` prefix); Pi responses appear as `*Flitterbot:*`. Replies from either surface reach both.
+The web client shows every final reply. Flitterbot also sends the reply to WhatsApp only if the turn started there, regardless of how the swimlane started.
 
 ### Proactive Behavior (Cron)
 
@@ -238,7 +238,7 @@ Installer → Blackboard → WhatsApp Channel ──┐
 - **Multi-agent, single runtime** — one process, concurrent Pi sessions with independent turn queues
 - **One model runtime** — classifiers use the configured default Pi model through the shared `ModelRuntime`; hooks and cron bypass classification
 - **Workstreams are the unit of work** — each gets a worktree, CC sessions, dedicated orchestrator that self-destructs on completion
-- **Unified comms** — Pi responses auto-surface to WhatsApp + web; messages from either surface mirror to both
+- **Unified comms** — Web shows all replies; WhatsApp receives replies to WhatsApp turns only.
 - **Push-based** — all delivery event-driven; no polling for message discovery
 - **Delivery before bookkeeping** — forward first, persist in try/catch after
 - **Prompt-driven waves** — Pi coordinates CC session waves through instructions, not infrastructure
