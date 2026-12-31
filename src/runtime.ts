@@ -1983,7 +1983,7 @@ export class ControlSurfaceRuntime {
             message: {
               type: "string",
               description:
-                "The orchestrator receives this text as the entire follow-up. Relay the user's question or directive directly, preserving its scope and authorization. Add only the context needed to resolve references.",
+                "The full follow-up for the orchestrator. Relay the user's message or compose a prompt on their behalf, preserving their intent, scope, and authorization.",
             },
           },
           required: ["swimlane_id", "message"],
