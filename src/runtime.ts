@@ -1697,7 +1697,7 @@ export class ControlSurfaceRuntime {
             message: {
               type: "string",
               description:
-                "The runtime forwards the user's message automatically. Omit this field unless the recipient needs missing context, such as a repo path or an earlier decision. With skipUserMessage=true, provide the full request for this swimlane, preserving the user's intent, scope, and authorization.",
+                "Optional agent-authored context appended after the passed-through user message. Use for interpretation, constraints, repo/spec paths, or batch-created swimlane instructions. Do not duplicate the user's request here during normal single-swimlane creation — the runtime passes the user's message through automatically.",
             },
             cwd: {
               type: "string",
