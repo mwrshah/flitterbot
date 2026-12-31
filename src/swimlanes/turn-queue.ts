@@ -8,6 +8,7 @@ export type QueueItem = {
   sender?: "user" | "system";
   text: string;
   metadata?: MessageMetadata;
+  whatsappReply?: { targetUserId?: string; remoteJid?: string };
   receivedAt: string;
   webClientId?: string;
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
@@ -31,13 +32,12 @@ export function isCoalescableUserInput(item: QueueItem): boolean {
   return item.source === "web" || item.source === "whatsapp";
 }
 
-function queueItemRemoteJid(item: QueueItem): string | undefined {
-  const value = item.metadata?.remote_jid;
-  return typeof value === "string" && value.trim() ? value : undefined;
-}
-
 function hasSameReplyTarget(a: QueueItem, b: QueueItem): boolean {
-  return (queueItemRemoteJid(a) ?? null) === (queueItemRemoteJid(b) ?? null);
+  if (!a.whatsappReply || !b.whatsappReply) return a.whatsappReply === b.whatsappReply;
+  return (
+    a.whatsappReply.targetUserId === b.whatsappReply.targetUserId &&
+    a.whatsappReply.remoteJid === b.whatsappReply.remoteJid
+  );
 }
 
 function canCoalesce(a: QueueItem, b: QueueItem): boolean {
@@ -57,6 +57,7 @@ export function coalesceUserItems(items: QueueItem[]): QueueItem {
   return {
     id: `coalesced:${first.id}+${items.length - 1}`,
     source: first.source,
+    whatsappReply: first.whatsappReply,
     sender: "user",
     text: items.map((item) => item.text).join("\n"),
     metadata,
@@ -230,6 +231,7 @@ export class TurnQueue {
     const firstIndex = this.entries.findIndex(({ state }) => state === "open");
     if (firstIndex === -1) return;
     const first = this.entries[firstIndex]!.item;
+    if (!this.currentItem || !hasSameReplyTarget(this.currentItem, first)) return;
     const leased: QueueEntry[] = [this.entries[firstIndex]!];
     if (first.source === "hook") {
       for (let index = firstIndex + 1; index < this.entries.length; index++) {

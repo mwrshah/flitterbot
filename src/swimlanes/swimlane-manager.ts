@@ -17,12 +17,7 @@ import {
   upsertSwimlaneRuntime,
 } from "../blackboard/swimlanes.ts";
 import { type FlitterbotConfig, isThinkingLevel } from "../config/schema.ts";
-import type {
-  ApiError,
-  MessageMetadata,
-  SwimlaneRow,
-  SwimlaneType,
-} from "../contracts/blackboard.ts";
+import type { ApiError, SwimlaneRow, SwimlaneType } from "../contracts/blackboard.ts";
 import type { ChatTimelineMessage } from "../contracts/timeline.ts";
 import { InterruptRetryGuard } from "../interrupt-retry-guard.ts";
 import type { WebSocketHub } from "../ws/hub.ts";
@@ -90,7 +85,6 @@ export interface ManagedSwimlane {
   pendingThinkingRequest?: { level: ModelThinkingLevel };
   pendingAssistantMessage?: ChatTimelineMessage;
   interruptRetryGuard: InterruptRetryGuard;
-  whatsappRemoteJid?: string;
 }
 
 export type ProcessQueueItemCallback = (
@@ -713,7 +707,6 @@ export class SwimlaneManager {
       },
       unsubscribe: () => {},
       interruptRetryGuard: new InterruptRetryGuard(),
-      whatsappRemoteJid: this.findLatestWhatsAppRemoteJid(row.id),
     };
 
     this.attachQueue(managed, state);
@@ -941,30 +934,6 @@ export class SwimlaneManager {
     for (const message of messages) this.log(`pi-agent (${type}): ${message}`);
   }
 
-  private findLatestWhatsAppRemoteJid(swimlaneId: string): string | undefined {
-    const rows = this.blackboard.all<{ metadata: string | null }>(
-      `SELECT metadata
-       FROM messages
-       WHERE swimlane_id = ?
-         AND metadata IS NOT NULL
-       ORDER BY datetime(created_at) DESC
-       LIMIT 100`,
-      swimlaneId,
-    );
-
-    for (const row of rows) {
-      if (!row.metadata) continue;
-      try {
-        const metadata = JSON.parse(row.metadata) as MessageMetadata;
-        const remoteJid = metadata.remote_jid;
-        if (typeof remoteJid === "string" && remoteJid.trim()) {
-          return remoteJid;
-        }
-      } catch {}
-    }
-    return undefined;
-  }
-
   private attachQueue(managed: ManagedSwimlane, state: SwimlaneState): void {
     const processCallback = this.processCallback;
     const previousVersion = managed.queue?.getSnapshot().version;
@@ -1154,7 +1123,6 @@ export class SwimlaneManager {
       modelInfo: created.modelInfo,
       unsubscribe: null!,
       interruptRetryGuard: new InterruptRetryGuard(),
-      whatsappRemoteJid: this.findLatestWhatsAppRemoteJid(swimlaneId),
     };
 
     this.attachQueue(managed, state);

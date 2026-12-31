@@ -8,7 +8,7 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { AgentSession, CompactionResult, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { ProviderAuthManager } from "./auth/provider-auth.ts";
 import { type BlackboardDatabase, openBlackboard, pingBlackboard } from "./blackboard/db.ts";
-import { clearAllHealthFlags, setHealthFlag } from "./blackboard/query-health-flags.ts";
+import { clearAllHealthFlags } from "./blackboard/query-health-flags.ts";
 import {
   getRecentDefaultMessages,
   persistInboundMessage,
@@ -353,6 +353,13 @@ export class ControlSurfaceRuntime {
     const item: QueueItem = {
       id: crypto.randomUUID(),
       source: input.source,
+      whatsappReply:
+        input.source === "whatsapp"
+          ? {
+              targetUserId: metadataString(input.metadata, "whatsapp_user_id"),
+              remoteJid: metadataString(input.metadata, "remote_jid"),
+            }
+          : undefined,
       sender,
       text: input.text,
       metadata: input.metadata,
@@ -1045,7 +1052,9 @@ export class ControlSurfaceRuntime {
         this.wsHub.broadcast(surfacedPayload);
       }
 
-      if (item.source !== "whatsapp") return;
+      if (!item.whatsappReply) return;
+      const { targetUserId, remoteJid } = item.whatsappReply;
+      if (!targetUserId && !remoteJid) return;
 
       const surfaceText = managed.swimlaneName
         ? `*[${managed.swimlaneName}]* ${finalText}`
@@ -1058,14 +1067,10 @@ export class ControlSurfaceRuntime {
           : surfaceText;
 
       try {
-        const targetUserId =
-          getSwimlaneById(this.blackboard, managed.swimlaneId)?.user_id ??
-          metadataString(item.metadata, "whatsapp_user_id");
         await this.sendWhatsAppCommand({
           command: "send",
           text: waText,
-          contextRef: undefined,
-          ...(targetUserId ? { targetUserId } : { remoteJid: extractRemoteJid(item.metadata) }),
+          ...(targetUserId ? { targetUserId } : { remoteJid }),
         });
       } catch (error) {
         this.log(
@@ -1237,7 +1242,6 @@ export class ControlSurfaceRuntime {
           metadata: {
             swimlane_id: result.id,
             swimlane_name: result.name,
-            ...(userId ? { whatsapp_user_id: userId } : {}),
           },
           receivedAt: new Date().toISOString(),
         });
@@ -1608,35 +1612,12 @@ export class ControlSurfaceRuntime {
     return this.createCustomTools(swimlane?.type ?? "orchestrator", swimlaneId);
   }
 
-  private persistSwimlaneWhatsAppOwner(
-    swimlaneId: string,
-    swimlaneName: string,
-    remoteJid: string,
-    content = "WhatsApp swimlane owner set.",
-  ): void {
-    try {
-      persistInboundMessage(this.blackboard, {
-        source: "agent",
-        content,
-        sender: "system",
-        swimlaneId,
-        metadata: {
-          swimlane_id: swimlaneId,
-          swimlane_name: swimlaneName,
-          remote_jid: remoteJid,
-        },
-      });
-    } catch (error) {
-      this.log(
-        `swimlane WhatsApp owner persist failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  }
-
   createCustomTools(type: SwimlaneType = "default", swimlaneId?: string): FlitterbotTool[] {
     const tools: FlitterbotTool[] = [createQueryBlackboardTool(this.blackboard)];
 
     if (type === "default") {
+      const sourceSession = () =>
+        swimlaneId ? this.swimlaneManager.get(swimlaneId) : this.swimlaneManager.getDefault();
       tools.push({
         name: "prep_launch",
         label: "Prepare Swimlane Launches",
@@ -1752,26 +1733,18 @@ export class ControlSurfaceRuntime {
           }
           const effectiveCwd = cwdParam;
           const parentSwimlane = swimlaneId ? getSwimlaneById(this.blackboard, swimlaneId) : null;
-          const sourceSession = swimlaneId
-            ? this.swimlaneManager.get(swimlaneId)
-            : this.swimlaneManager.getDefault();
-          const currentItem = sourceSession?.queue.getCurrentItem();
+          const parent = sourceSession();
+          const currentItem = parent?.queue.getCurrentItem();
           const currentUserText = currentItem?.text
             ? stripInjectedDatetimeBlocks(currentItem.text)
             : undefined;
-          const inheritedReplyMetadata = whatsappReplyMetadataFrom(currentItem);
           const contextBoundary = getLatestSwimlaneCreatedAt(
             this.blackboard,
             parentSwimlane?.user_id ?? undefined,
           );
           const messagesAtInvocation =
-            type === "default" && sourceSession && currentUserText && !skipUserMessage
-              ? getRecentDefaultMessages(
-                  this.blackboard,
-                  sourceSession.swimlaneId,
-                  10,
-                  contextBoundary,
-                )
+            parent && currentUserText && !skipUserMessage
+              ? getRecentDefaultMessages(this.blackboard, parent.swimlaneId, 10, contextBoundary)
               : [];
 
           const nameTrace =
@@ -1809,18 +1782,13 @@ export class ControlSurfaceRuntime {
           const orchestrator = spawn.managed;
 
           try {
-            const inheritedRemoteJid = extractRemoteJid(inheritedReplyMetadata);
-            if (inheritedRemoteJid) {
-              orchestrator.whatsappRemoteJid = inheritedRemoteJid;
-              this.persistSwimlaneWhatsAppOwner(ws.id, ws.name, inheritedRemoteJid);
-            }
             const tmuxBootstrapMessage = resolveTmuxBootstrapMessage(
               this.config.tmuxEnabled,
               this.config.tmuxBootstrapMessage,
             );
 
+            let prompt: string | undefined;
             if (currentUserText && !skipUserMessage) {
-              let prompt: string;
               try {
                 if (messagesAtInvocation.length > 1) {
                   const relevance = await classifyContextRelevance(
@@ -1884,43 +1852,19 @@ export class ControlSurfaceRuntime {
                   tmuxBootstrapMessage,
                 );
               }
-
-              orchestrator.queue.enqueue({
-                id: `ws-init-${ws.id}`,
-                text: prompt,
-                source: "web",
-                sender: "system",
-                metadata: {
-                  swimlane_id: ws.id,
-                  swimlane_name: ws.name,
-                  ...inheritedReplyMetadata,
-                },
-                receivedAt: new Date().toISOString(),
-              });
-              this.log(`enqueued original user message onto swimlane "${ws.name}" (${ws.id})`);
             } else if (skipUserMessage && agentMessage) {
-              const prompt = formatSwimlanePrompt(
-                [],
-                ws.name,
-                ws.id,
-                agentMessage,
-                tmuxBootstrapMessage,
-              );
+              prompt = formatSwimlanePrompt([], ws.name, ws.id, agentMessage, tmuxBootstrapMessage);
+            }
+            if (prompt) {
               orchestrator.queue.enqueue({
                 id: `ws-init-${ws.id}`,
                 text: prompt,
-                source: "web",
+                source: currentItem?.source ?? "agent",
+                whatsappReply: currentItem?.whatsappReply,
                 sender: "system",
-                metadata: {
-                  swimlane_id: ws.id,
-                  swimlane_name: ws.name,
-                  ...inheritedReplyMetadata,
-                },
+                metadata: { swimlane_id: ws.id, swimlane_name: ws.name },
                 receivedAt: new Date().toISOString(),
               });
-              this.log(
-                `enqueued agent-only message onto swimlane "${ws.name}" (${ws.id}) [batch mode]`,
-              );
             }
 
             const passthroughNote = skipUserMessage
@@ -2034,6 +1978,7 @@ export class ControlSurfaceRuntime {
             orchestrator.queue.enqueue({
               id: `enq-msg-${crypto.randomUUID()}`,
               text: message,
+              whatsappReply: sourceSession()?.queue.getCurrentItem()?.whatsappReply,
               source: "agent",
               sender: "system",
               metadata: {
@@ -2368,41 +2313,6 @@ export class ControlSurfaceRuntime {
           }
           markSessionEnded(this.blackboard, session.sessionId, "idle_timeout");
         }
-        for (const managed of this.swimlaneManager.list()) {
-          const snapshot = managed.state.getSnapshot();
-          if (snapshot.busy && snapshot.currentTurnStartedAt) {
-            const age = Date.now() - Date.parse(snapshot.currentTurnStartedAt);
-            if (age > this.config.toolTimeoutMinutes * 60_000) {
-              const label = `${managed.type} swimlane=${managed.swimlaneId}`;
-              const ageSeconds = Math.round(age / 1000);
-              this.log(`queue turn appears stuck for ${ageSeconds}s (${label})`);
-              setHealthFlag(
-                this.blackboard,
-                "stuck_turn",
-                `Turn stuck for ${ageSeconds}s (${label})`,
-                30,
-              );
-              const targetUserId =
-                getSwimlaneById(this.blackboard, managed.swimlaneId)?.user_id ??
-                metadataString(snapshot.currentItem?.metadata, "whatsapp_user_id");
-              const remoteJid = extractRemoteJid(snapshot.currentItem?.metadata);
-              if (!targetUserId && !remoteJid) {
-                this.log(`stuck-turn WhatsApp alert skipped: no WhatsApp reply target (${label})`);
-                continue;
-              }
-              this.sendWhatsAppCommand({
-                command: "send",
-                text: `⚠️ Stuck turn detected: ${label} — stuck for ${Math.round(age / 60_000)}min. Cron paused via circuit breaker (30min TTL).`,
-                contextRef: undefined,
-                ...(targetUserId ? { targetUserId } : { remoteJid }),
-              }).catch((err) => {
-                this.log(
-                  `stuck-turn WhatsApp alert failed: ${err instanceof Error ? err.message : String(err)}`,
-                );
-              });
-            }
-          }
-        }
       } catch (error) {
         this.log(`maintenance error: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -2563,19 +2473,6 @@ function formatHookMessage(eventName: string, payload: Record<string, unknown>):
 function metadataString(metadata: MessageMetadata | undefined, key: string): string | undefined {
   const value = metadata?.[key];
   return typeof value === "string" && value.trim() ? value : undefined;
-}
-
-function extractRemoteJid(metadata?: MessageMetadata): string | undefined {
-  return metadataString(metadata, "remote_jid");
-}
-
-function whatsappReplyMetadataFrom(item?: QueueItem): MessageMetadata {
-  const remoteJid = extractRemoteJid(item?.metadata);
-  const contextRef = metadataString(item?.metadata, "context_ref");
-  return {
-    ...(remoteJid ? { remote_jid: remoteJid } : {}),
-    ...(contextRef ? { context_ref: contextRef } : {}),
-  };
 }
 
 function pickString(payload: Record<string, unknown>, keys: string[]): string | undefined {

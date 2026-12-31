@@ -35,7 +35,7 @@ Only sessions with `FLITTERBOT_AGENT_MANAGED=1` are tracked — set automaticall
 
 ### Output Surfacing
 
-The web client shows every final reply. Flitterbot also sends the reply to WhatsApp only if the turn started there, regardless of how the swimlane started.
+The web client shows progress, errors, and final replies. Only a WhatsApp request supplies a WhatsApp reply destination. Delegated prompts and follow-ups inherit it from the active request, never from swimlane ownership or history. Inputs with different destinations wait for separate turns because steering shares one final reply.
 
 ### Proactive Behavior (Cron)
 
@@ -48,7 +48,7 @@ OS-level timer (systemd on Linux, launchd on macOS, 10-min interval) POSTs to `/
 5. No active circuit breakers (`health_flags`)
 6. Stale sessions → stale-check prompt; no working sessions → idle-check prompt
 
-Separate 60s maintenance loop: pings blackboard, refreshes WhatsApp, marks stale sessions, kills 24h-old idle tmux sessions, detects stuck turns (sets `stuck_turn` health flag, 30-min TTL, WhatsApp alert).
+Separate 60s maintenance loop: pings blackboard, refreshes WhatsApp, marks stale sessions, and kills 24h-old idle tmux sessions. Long inferences do not set a circuit breaker.
 
 ## Architecture
 

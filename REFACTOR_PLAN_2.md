@@ -112,7 +112,7 @@ At each edge, ask: runtime shape, owner, invariant, source mutability, and avail
     - Excess: row-to-list mapping repeated across queries; duplicate `RawTranscriptEntry`; aliases around session list items; transcript has a second generic normalization model separate from Pi history.
 
 21. **Cron tick and maintenance health gates**
-    - Path: scheduler POST → route gates → stale/idle prompt enqueue; runtime interval → DB ping/WhatsApp refresh/stale detection/tmux cleanup/stuck-turn flag → alerts/status.
+    - Path: scheduler POST → route gates → stale/idle prompt enqueue; runtime interval → DB ping/WhatsApp refresh/stale detection/tmux cleanup → status.
     - Review targets: `CountRow` defined three times; health/status wrappers; gate results carry parallel action/reason fields.
 
 ### State, configuration, and integrations

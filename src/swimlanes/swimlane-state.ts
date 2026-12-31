@@ -8,7 +8,6 @@ type SwimlaneRuntimeSnapshot = {
   lastPromptAt?: string;
   lastEventAt?: string;
   currentItem?: QueueItem;
-  currentTurnStartedAt?: string;
 };
 
 export class SwimlaneState {
@@ -47,7 +46,6 @@ export class SwimlaneState {
   setBusy(busy: boolean, item?: QueueItem): void {
     this.snapshot.busy = busy;
     this.snapshot.currentItem = item;
-    this.snapshot.currentTurnStartedAt = busy ? new Date().toISOString() : undefined;
     this.currentItemAwaitingUserMessage = busy && item?.source !== "hook";
     if (!busy) {
       this.snapshot.currentItem = undefined;
