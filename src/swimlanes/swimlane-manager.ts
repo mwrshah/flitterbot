@@ -1048,6 +1048,12 @@ export class SwimlaneManager {
         return;
       }
       if (event.type !== "turn_end" || event.message.role !== "assistant") return;
+      if (
+        signal?.aborted ||
+        event.message.stopReason === "aborted" ||
+        event.message.stopReason === "error"
+      )
+        return;
       await managed.queue.admitPendingSteering();
     });
     return () => {

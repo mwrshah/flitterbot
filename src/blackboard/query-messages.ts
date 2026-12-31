@@ -79,29 +79,28 @@ export type DefaultConversationSnippet = Omit<ConversationSnippet, "swimlane_id"
 export function getRecentDefaultMessages(
   db: BlackboardDatabase,
   swimlaneId: string,
-  limit = 10,
+  admittedIds: string[],
+  currentId: string,
   after?: string,
 ): Pick<MessageRow, "content" | "created_at">[] {
-  const rows = after
-    ? db.all<Pick<MessageRow, "content" | "created_at">>(
-        `SELECT content, created_at FROM messages
-         WHERE swimlane_id = ? AND direction = 'inbound'
-           AND source IN ('web', 'whatsapp') AND sender = 'user'
-           AND datetime(created_at) > datetime(?)
-         ORDER BY created_at DESC, id DESC LIMIT ?`,
-        swimlaneId,
-        after,
-        limit,
-      )
-    : db.all<Pick<MessageRow, "content" | "created_at">>(
-        `SELECT content, created_at FROM messages
-         WHERE swimlane_id = ? AND direction = 'inbound'
-           AND source IN ('web', 'whatsapp') AND sender = 'user'
-         ORDER BY created_at DESC, id DESC LIMIT ?`,
-        swimlaneId,
-        limit,
-      );
-  return rows.reverse();
+  return db
+    .all<Pick<MessageRow, "content" | "created_at">>(
+      `SELECT m.content, m.created_at FROM json_each(?) AS admitted
+     JOIN messages m ON m.id = admitted.value
+     JOIN messages current ON current.id = ? AND current.swimlane_id = m.swimlane_id
+     WHERE m.swimlane_id = ? AND m.direction = 'inbound' AND m.sender = 'user'
+       AND m.source = current.source AND (m.source = 'web' OR (m.source = 'whatsapp'
+         AND json_extract(m.metadata, '$.whatsapp_user_id') IS json_extract(current.metadata, '$.whatsapp_user_id')
+         AND json_extract(m.metadata, '$.remote_jid') IS json_extract(current.metadata, '$.remote_jid')))
+       AND (? IS NULL OR datetime(m.created_at) > datetime(?))
+     ORDER BY admitted.key DESC LIMIT 10`,
+      JSON.stringify(admittedIds),
+      currentId,
+      swimlaneId,
+      after ?? null,
+      after ?? null,
+    )
+    .reverse();
 }
 
 export function getRecentDefaultConversation(
