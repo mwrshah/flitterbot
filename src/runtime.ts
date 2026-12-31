@@ -1983,7 +1983,7 @@ export class ControlSurfaceRuntime {
             message: {
               type: "string",
               description:
-                "Message content to deliver to the orchestrator. Include relevant context.",
+                "The full follow-up for the orchestrator. Relay the user's message or compose a prompt on their behalf, preserving their intent, scope, and authorization.",
             },
           },
           required: ["swimlane_id", "message"],
