@@ -13,6 +13,7 @@ export type QueueItem = {
   webClientId?: string;
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
   serverMessageId?: string;
+  coalescedServerIds?: string[];
 };
 
 export type TurnQueueItemState = "open" | "accepting";
@@ -65,6 +66,7 @@ export function coalesceUserItems(items: QueueItem[]): QueueItem {
     webClientId: last.webClientId,
     images: images.length > 0 ? images : undefined,
     serverMessageId: last.serverMessageId,
+    coalescedServerIds: items.flatMap((item) => item.serverMessageId ?? []),
   };
 }
 

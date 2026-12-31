@@ -176,9 +176,12 @@ export function subscribeToPiSession(
     switch (event.type) {
       case "message_start": {
         const role = extractMessageRole(event.message);
-        const preferredId =
-          role === "user" ? state.peekUserMessageItem()?.serverMessageId : undefined;
-        const messageId = ensureConversationMessageId(event.message, preferredId);
+        const input = role === "user" ? state.peekUserMessageItem() : undefined;
+        const messageId = ensureConversationMessageId(
+          event.message,
+          input?.serverMessageId,
+          input?.coalescedServerIds,
+        );
         if (role === "assistant") {
           currentStreamingMessageId = messageId ?? null;
           currentStreamingMessage = event.message as AssistantMessage;
@@ -314,14 +317,17 @@ export function subscribeToPiSession(
         if (!anyRole) break;
 
         const capturedRole = anyRole;
+        const input = capturedRole === "user" ? state.peekUserMessageItem() : undefined;
         const preferredId =
           capturedRole === "assistant"
             ? (currentStreamingMessageId ?? undefined)
-            : capturedRole === "user"
-              ? state.peekUserMessageItem()?.serverMessageId
-              : undefined;
+            : input?.serverMessageId;
         const capturedMessage = event.message;
-        const capturedMessageId = ensureConversationMessageId(capturedMessage, preferredId);
+        const capturedMessageId = ensureConversationMessageId(
+          capturedMessage,
+          preferredId,
+          input?.coalescedServerIds,
+        );
         const capturedTimestamp = extractTimestamp(event.message, now);
         currentStreamingMessageId = null;
         currentStreamingMessage = null;

@@ -67,7 +67,7 @@ import { executeSetUpWorktree } from "./custom-tools/set-up-worktree.ts";
 import { BLACKBOARD_PATH } from "./paths.ts";
 import { createPiModelRuntime } from "./pi-auth.ts";
 import { formatDatetimeBlock } from "./prompts/datetime.ts";
-import { conversationMessageId } from "./swimlanes/conversation-identity.ts";
+import { conversationInputIds } from "./swimlanes/conversation-identity.ts";
 import type { FlitterbotTool } from "./swimlanes/flitterbot-extension.ts";
 import { formatPromptWithContext } from "./swimlanes/format-prompt.ts";
 import {
@@ -1748,10 +1748,9 @@ export class ControlSurfaceRuntime {
               ? getRecentDefaultMessages(
                   this.blackboard,
                   parent.swimlaneId,
-                  parent.runtime.session.messages.flatMap((message) => {
-                    const id = message.role === "user" && conversationMessageId(message);
-                    return id ? [id] : [];
-                  }),
+                  parent.runtime.session.messages.flatMap((message) =>
+                    message.role === "user" ? conversationInputIds(message) : [],
+                  ),
                   currentItem.serverMessageId,
                   contextBoundary,
                 )
