@@ -425,6 +425,7 @@ export function Surface() {
             isSending={isSending}
             onSubmit={handleSubmit}
             fillHeight
+            autoFocus
             showModelSelector={false}
             internalCommandScope="surface"
           />
