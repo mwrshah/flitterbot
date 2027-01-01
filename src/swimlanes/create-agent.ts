@@ -6,7 +6,9 @@ import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   createAgentSessionServices,
+  createBashToolDefinition,
   createGrepToolDefinition,
+  createLocalBashOperations,
   type SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
@@ -23,6 +25,7 @@ type OrchestratorInput = Omit<OrchestratorContext, "cwd">;
 
 const HOME = os.homedir();
 const GREP_DEFAULT_LIMIT = 300;
+const BASH_DEFAULT_TIMEOUT_SECONDS = 40 * 60;
 
 process.env.PI_CACHE_RETENTION = "long";
 
@@ -90,6 +93,28 @@ export async function createFlitterbotAgent(options: CreateFlitterbotAgentOption
     const rolePrompt = profile.buildPrompt(swimlaneId, factoryOpts.cwd, config);
 
     const memory = readMemory(config.memoryPath);
+    const shell = createLocalBashOperations();
+    const bash = createBashToolDefinition(factoryOpts.cwd, {
+      operations: {
+        exec(command, cwd, options) {
+          return shell.exec(command, cwd, {
+            ...options,
+            timeout: options.timeout ?? BASH_DEFAULT_TIMEOUT_SECONDS,
+          });
+        },
+      },
+    });
+    bash.parameters = {
+      ...bash.parameters,
+      properties: {
+        ...bash.parameters.properties,
+        timeout: {
+          ...bash.parameters.properties.timeout,
+          description: `Timeout in seconds (default: ${BASH_DEFAULT_TIMEOUT_SECONDS})`,
+        } as typeof bash.parameters.properties.timeout,
+      },
+    };
+
     const grep = createGrepToolDefinition(factoryOpts.cwd);
     grep.description = grep.description.replace(
       /truncated to \d+ matches/,
@@ -119,7 +144,11 @@ export async function createFlitterbotAgent(options: CreateFlitterbotAgentOption
       resourceLoaderOptions: {
         additionalSkillPaths,
         extensionFactories: [
-          createFlitterbotExtension([...customTools, grepWithHigherDefault as FlitterbotTool]),
+          createFlitterbotExtension([
+            ...customTools,
+            bash as FlitterbotTool,
+            grepWithHigherDefault as FlitterbotTool,
+          ]),
         ],
         appendSystemPromptOverride: (base) => [rolePrompt, ...(memory ? [memory] : []), ...base],
       },
