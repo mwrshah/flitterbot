@@ -290,6 +290,17 @@
     z-index: 50;
   }
 
+  .model-selector-popup {
+    position: fixed;
+    inset: 8px 8px 3.5rem auto;
+    margin-top: auto;
+    width: min(420px, 100vw - 16px);
+    max-height: min(32rem, 70dvh);
+    position-anchor: --model-selector;
+    bottom: calc(anchor(top) + 6px);
+    right: clamp(8px, anchor(right), 100vw - 428px);
+  }
+
   [data-sonner-toast] [data-description] {
     color: var(--text-muted);
   }

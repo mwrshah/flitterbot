@@ -1,5 +1,5 @@
 import { Button as ButtonPrimitive } from "@base-ui/react/button";
-import { Popover } from "@base-ui/react/popover";
+import { Dialog } from "@base-ui/react/dialog";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
@@ -306,7 +306,8 @@ export const ModelSelector = memo(function ModelSelector({
   const triggerLabel = currentModel?.label ?? "Select model";
 
   return (
-    <Popover.Root
+    <Dialog.Root
+      modal={false}
       open={open}
       onOpenChange={(nextOpen) => updatePicker(nextOpen ? "open" : "closed")}
     >
@@ -317,7 +318,8 @@ export const ModelSelector = memo(function ModelSelector({
             : "Pick a model"
         }
       >
-        <Popover.Trigger
+        <Dialog.Trigger
+          className="[anchor-name:--model-selector]"
           disabled={disabled || !swimlaneId}
           render={
             <ButtonPrimitive
@@ -347,107 +349,98 @@ export const ModelSelector = memo(function ModelSelector({
             {triggerLabel}
           </span>
           <ChevronDownIcon className={cn("size-3 shrink-0", subdued && "text-border-muted")} />
-        </Popover.Trigger>
+        </Dialog.Trigger>
       </Tooltip>
-      <Popover.Portal>
-        <Popover.Positioner
-          positionMethod="fixed"
-          side="bottom"
-          align="end"
-          sideOffset={6}
-          className="z-50 w-[min(420px,calc(100vw-16px))]"
+      <Dialog.Portal>
+        <Dialog.Popup
+          data-slot="dialog-content"
+          initialFocus={searchInputRef}
+          finalFocus={pickerState === "selected" ? composerRef : true}
+          aria-label="Select model"
+          className="model-selector-popup outline-none"
         >
-          <Popover.Popup
-            initialFocus={searchInputRef}
-            finalFocus={pickerState === "selected" ? composerRef : true}
-            aria-label="Select model"
-            className="h-[min(32rem,70vh,var(--available-height))] outline-none"
+          <Command
+            shouldFilter={false}
+            defaultValue={initialCommandModel ? modelCommandValue(initialCommandModel) : undefined}
+            label="Search models"
+            className="h-full rounded-lg border border-border bg-background text-text shadow-lg"
           >
-            <Command
-              shouldFilter={false}
-              defaultValue={
-                initialCommandModel ? modelCommandValue(initialCommandModel) : undefined
-              }
-              label="Search models"
-              className="h-full rounded-lg border border-border bg-background text-text shadow-lg"
-            >
-              <div className="relative">
-                <CommandInput
-                  ref={searchInputRef}
-                  value={search}
-                  onValueChange={setSearch}
-                  placeholder={searchPlaceholder}
-                  className={modelSearchShortcutHint ? "pr-20" : undefined}
-                  onKeyDown={handleSearchKeyDown}
-                />
-                {modelSearchShortcutHint && (
-                  <ShortcutHint
-                    label={modelSearchShortcutHint}
-                    className="pointer-events-none absolute top-1 right-4 bottom-0 shrink-0"
-                    aria-hidden="true"
-                  />
-                )}
-              </div>
-              <CommandGroup className="px-1 pt-1 pb-0">
-                <div className="flex items-center gap-2 px-1 pb-0">
-                  <div className="flex min-w-0 flex-1 flex-wrap gap-1">
-                    {THINKING_LEVELS.map((level) => {
-                      const levelAvailable = availableThinkingLevels.includes(level);
-                      return (
-                        <ThinkingLevelCommandItem
-                          key={level}
-                          level={level}
-                          selected={level === activeThinkingLevel}
-                          disabled={thinkingDisabled || !levelAvailable}
-                          title={
-                            levelAvailable
-                              ? `Set thinking level to ${level}`
-                              : "Current model does not support this level"
-                          }
-                          onSelect={() => {
-                            if (level !== activeThinkingLevel) thinkingMutation.mutate(level);
-                          }}
-                        />
-                      );
-                    })}
-                  </div>
-                  <div
-                    className="mr-1.5 flex shrink-0 items-center gap-1 self-center"
-                    aria-label="Use Left Arrow or Right Arrow to switch thinking level"
-                  >
-                    <span className="text-[10px] text-text-muted" aria-hidden="true">
-                      switch
-                    </span>
-                    <kbd
-                      className="inline-flex size-4 items-center justify-center rounded border border-border-muted bg-background-muted text-text-muted"
-                      aria-hidden="true"
-                    >
-                      <ArrowLeftIcon className="size-2.5" />
-                    </kbd>
-                    <kbd
-                      className="inline-flex size-4 items-center justify-center rounded border border-border-muted bg-background-muted text-text-muted"
-                      aria-hidden="true"
-                    >
-                      <ArrowRightIcon className="size-2.5" />
-                    </kbd>
-                  </div>
-                </div>
-              </CommandGroup>
-              <ModelCommandList
-                models={all}
-                searching={searching}
-                pinnedIds={pinnedIds}
-                activeModelId={activeModelId}
-                canUnpin={catalogPinned.length > 1}
-                busy={modelBusy}
-                onSelectModel={handleModelSelect}
-                onTogglePin={handleTogglePin}
+            <div className="relative">
+              <CommandInput
+                ref={searchInputRef}
+                value={search}
+                onValueChange={setSearch}
+                placeholder={searchPlaceholder}
+                className={modelSearchShortcutHint ? "pr-20" : undefined}
+                onKeyDown={handleSearchKeyDown}
               />
-            </Command>
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
+              {modelSearchShortcutHint && (
+                <ShortcutHint
+                  label={modelSearchShortcutHint}
+                  className="pointer-events-none absolute top-1 right-4 bottom-0 shrink-0"
+                  aria-hidden="true"
+                />
+              )}
+            </div>
+            <CommandGroup className="px-1 pt-1 pb-0">
+              <div className="flex items-center gap-2 px-1 pb-0">
+                <div className="flex min-w-0 flex-1 flex-wrap gap-1">
+                  {THINKING_LEVELS.map((level) => {
+                    const levelAvailable = availableThinkingLevels.includes(level);
+                    return (
+                      <ThinkingLevelCommandItem
+                        key={level}
+                        level={level}
+                        selected={level === activeThinkingLevel}
+                        disabled={thinkingDisabled || !levelAvailable}
+                        title={
+                          levelAvailable
+                            ? `Set thinking level to ${level}`
+                            : "Current model does not support this level"
+                        }
+                        onSelect={() => {
+                          if (level !== activeThinkingLevel) thinkingMutation.mutate(level);
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+                <div
+                  className="mr-1.5 flex shrink-0 items-center gap-1 self-center"
+                  aria-label="Use Left Arrow or Right Arrow to switch thinking level"
+                >
+                  <span className="text-[10px] text-text-muted" aria-hidden="true">
+                    switch
+                  </span>
+                  <kbd
+                    className="inline-flex size-4 items-center justify-center rounded border border-border-muted bg-background-muted text-text-muted"
+                    aria-hidden="true"
+                  >
+                    <ArrowLeftIcon className="size-2.5" />
+                  </kbd>
+                  <kbd
+                    className="inline-flex size-4 items-center justify-center rounded border border-border-muted bg-background-muted text-text-muted"
+                    aria-hidden="true"
+                  >
+                    <ArrowRightIcon className="size-2.5" />
+                  </kbd>
+                </div>
+              </div>
+            </CommandGroup>
+            <ModelCommandList
+              models={all}
+              searching={searching}
+              pinnedIds={pinnedIds}
+              activeModelId={activeModelId}
+              canUnpin={catalogPinned.length > 1}
+              busy={modelBusy}
+              onSelectModel={handleModelSelect}
+              onTogglePin={handleTogglePin}
+            />
+          </Command>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 });
 
