@@ -2,6 +2,7 @@ import {
   type Contact,
   isJidGroup,
   jidNormalizedUser,
+  proto,
   type WAMessage,
   type WASocket,
 } from "@whiskeysockets/baileys";
@@ -11,7 +12,10 @@ import { isAuthorizedWhatsAppJid, type WhatsAppConfig } from "./config.ts";
 import { downloadImage } from "./image.ts";
 
 function extractReply(message: WAMessage) {
+  const { id } = message.key;
+  if (!id?.trim()) return;
   let content = message.message;
+  let hdParentId: string | undefined;
   for (let depth = 0; content; depth++) {
     if (
       depth > 5 ||
@@ -21,6 +25,12 @@ function extractReply(message: WAMessage) {
       content.imageMessage?.viewOnce
     )
       return;
+    const association = content.messageContextInfo?.messageAssociation;
+    if (
+      association?.associationType === proto.MessageAssociation.AssociationType.HD_IMAGE_DUAL_UPLOAD
+    ) {
+      hdParentId = association.parentMessageKey?.id?.trim();
+    }
     const wrapped =
       content.ephemeralMessage ??
       content.documentWithCaptionMessage ??
@@ -29,7 +39,7 @@ function extractReply(message: WAMessage) {
     if (!wrapped) break;
     content = wrapped.message;
   }
-  if (content?.conversation) return { body: content.conversation.trim() };
+  if (content?.conversation) return { id, body: content.conversation.trim() };
   const text = content?.extendedTextMessage;
   const document = content?.documentMessage;
   const media = content?.imageMessage ?? content?.videoMessage ?? document;
@@ -42,7 +52,8 @@ function extractReply(message: WAMessage) {
       ? undefined
       : context?.stanzaId || undefined;
   const isReply = Boolean(context?.quotedMessage || context?.stanzaId);
-  return { body, quotedWaMessageId, image, isDocument, isReply };
+  const messageId = content?.imageMessage && hdParentId ? hdParentId : id;
+  return { id: messageId, body, quotedWaMessageId, image, isDocument, isReply };
 }
 
 export class WhatsAppReceiver {
@@ -55,9 +66,9 @@ export class WhatsAppReceiver {
     self?: Contact,
     refresh?: WASocket["updateMediaMessage"],
   ): Promise<boolean> {
-    const { id, fromMe, participant } = message.key;
+    const { fromMe, participant } = message.key;
     let remoteJid = message.key.remoteJid;
-    if (!id?.trim() || !remoteJid) return false;
+    if (!remoteJid) return false;
     if (fromMe) {
       const selfJids = [self?.id, self?.lid, self?.phoneNumber].flatMap((jid) =>
         jid ? [jidNormalizedUser(jid)] : [],
@@ -71,7 +82,7 @@ export class WhatsAppReceiver {
       return false;
     const reply = extractReply(message);
     if (!reply?.body && !reply?.image) return false;
-    const { body, quotedWaMessageId, image, isDocument } = reply;
+    const { id, body, quotedWaMessageId, image, isDocument } = reply;
     const key = JSON.stringify([remoteJid, id]);
     if (this.forwarding.has(key)) return false;
     if (
