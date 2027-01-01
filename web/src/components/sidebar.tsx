@@ -1047,7 +1047,7 @@ export const Sidebar = memo(function Sidebar() {
       <nav className="shrink-0 p-3 space-y-0.5">
         <NavItem
           to="/inbox"
-          label="Inbox"
+          label="Surface"
           icon={icons.surface}
           shortcutHint={surfaceShortcutHint}
         />
