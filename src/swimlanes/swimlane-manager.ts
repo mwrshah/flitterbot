@@ -579,7 +579,10 @@ export class SwimlaneManager {
   private async spawn(type: SwimlaneType, input: CreateInput): Promise<ManagedSwimlane> {
     const config = this.config;
     let name = input.name;
-    while (this.creatingNames.has(name.toLowerCase()) || getSwimlaneByName(this.blackboard, name)) {
+    while (
+      type === "orchestrator" &&
+      (this.creatingNames.has(name.toLowerCase()) || getSwimlaneByName(this.blackboard, name))
+    ) {
       name = nextSwimlaneName(name);
     }
     const prepared = prepareNewPiSession(input.cwd, config.controlSurfaceSessionsDir, input.fork);

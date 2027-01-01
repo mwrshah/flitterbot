@@ -1,5 +1,6 @@
 import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
 import {
+  DEFAULT_SWIMLANE_NAME,
   DEFAULT_USER_ID,
   type SwimlaneRow,
   type SwimlaneStatus,
@@ -177,7 +178,7 @@ function insertRow(db: BlackboardDatabase, input: InsertSwimlaneInput): Swimlane
      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     input.id,
-    availableName(db, input.name),
+    input.type === "default" ? DEFAULT_SWIMLANE_NAME : availableName(db, input.name),
     input.type,
     status,
     DEFAULT_USER_ID,
