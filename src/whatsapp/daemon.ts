@@ -5,8 +5,10 @@ import makeWASocket, {
   type ConnectionState,
   DisconnectReason,
   fetchLatestWaWebVersion,
+  generateMessageIDV2,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
+  WAMessageStatus,
   type WASocket,
 } from "@whiskeysockets/baileys";
 import pino from "pino";
@@ -14,16 +16,15 @@ import qrcode from "qrcode-terminal";
 import { type BlackboardDatabase, openBlackboard } from "../blackboard/db.ts";
 import { createPendingAction } from "../blackboard/write-pending-actions.ts";
 import {
-  createOutboundPendingMessage,
   markWhatsAppMessageDelivered,
   markWhatsAppMessageFailed,
   markWhatsAppMessageSent,
+  reserveWhatsAppDelivery,
 } from "../blackboard/write-whatsapp.ts";
 import { preflightConfiguration } from "../config/documents.ts";
 import type {
   DaemonCommand,
   DaemonResponse,
-  PendingActionRequest,
   WhatsAppConnectionStatus,
   WhatsAppDaemonRuntimeStatus as WhatsAppDaemonStatus,
 } from "../contracts/index.ts";
@@ -36,9 +37,9 @@ import {
 } from "./auth.ts";
 import {
   ensureWhatsAppHome,
-  resolveAcceptedInboundJids,
-  resolveBroadcastJidsForUser,
+  isAuthorizedWhatsAppJid,
   resolvePairingPhoneNumber,
+  toWhatsAppJid,
 } from "./config.ts";
 import { createIpcServer } from "./ipc.ts";
 import { loadWhatsAppConfig } from "./load-config.ts";
@@ -49,7 +50,7 @@ import {
   getWhatsAppSocketPath,
   getWhatsAppStatusSignalPath,
 } from "./paths.ts";
-import { getInboundMessageRejectionReason, persistInboundMessage } from "./receive.ts";
+import { WhatsAppReceiver } from "./receive.ts";
 
 const logger = pino({ level: process.env.FLITTERBOT_WA_LOG_LEVEL ?? "info" });
 
@@ -71,7 +72,8 @@ function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-class WhatsAppDaemon {
+export class WhatsAppDaemon {
+  private readonly receiver = new WhatsAppReceiver();
   private db: BlackboardDatabase;
   private socket?: WASocket;
   private ipcServer?: Awaited<ReturnType<typeof createIpcServer>>;
@@ -149,13 +151,7 @@ class WhatsAppDaemon {
           status: "stopped",
         };
       case "send":
-        return await this.handleSendCommand(
-          command.text,
-          command.contextRef,
-          command.pendingAction,
-          command.remoteJid,
-          command.targetUserId,
-        );
+        return await this.handleSendCommand(command);
       default:
         return {
           ok: false,
@@ -222,40 +218,42 @@ class WhatsAppDaemon {
         logger.error({ err: error }, "Invalid WhatsApp configuration; inbound batch rejected");
         return;
       }
-      const acceptedInboundJids = new Set(resolveAcceptedInboundJids(inboundConfig));
       for (const message of upsert.messages) {
-        const rejectionReason = getInboundMessageRejectionReason(message, acceptedInboundJids);
-        if (rejectionReason) {
-          logger.warn(
-            {
-              upsertType: upsert.type,
-              waMessageId: message.key.id,
-              remoteJid: message.key.remoteJid,
-              participant: message.key.participant,
-              pushName: message.pushName,
-              fromMe: message.key.fromMe,
-              rejectionReason,
-              hint: "add remoteJid under users.<name> in ~/.flitterbot/whatsapp/config.json if intended; allowed inbound JIDs are computed from users",
-            },
-            "rejected inbound WhatsApp message \u2014 not in allowlist",
-          );
-          continue;
-        }
-
-        await persistInboundMessage(this.db, message, inboundConfig);
         try {
-          await this.socket?.readMessages([message.key]);
+          if (
+            await this.receiver.receive(
+              this.db,
+              message,
+              inboundConfig,
+              this.socket?.user,
+              this.socket?.updateMediaMessage,
+            )
+          ) {
+            await this.socket?.readMessages([message.key]);
+          }
         } catch (error) {
-          logger.warn({ err: error }, "failed to mark inbound message as read");
+          logger.error({ err: error }, "WhatsApp inbound processing failed");
         }
       }
     });
 
+    this.socket.ev.on("messages.update", (updates) => {
+      for (const { key, update } of updates) {
+        if (
+          key.id &&
+          key.remoteJid &&
+          key.fromMe &&
+          update.status != null &&
+          update.status >= WAMessageStatus.DELIVERY_ACK
+        ) {
+          markWhatsAppMessageDelivered(this.db, key.id, key.remoteJid);
+        }
+      }
+    });
     this.socket.ev.on("message-receipt.update", (updates) => {
-      for (const update of updates) {
-        const id = update.key.id;
-        if (id) {
-          markWhatsAppMessageDelivered(this.db, id);
+      for (const { key, receipt } of updates) {
+        if (key.id && key.remoteJid && (receipt.receiptTimestamp || receipt.readTimestamp)) {
+          markWhatsAppMessageDelivered(this.db, key.id, key.remoteJid);
         }
       }
     });
@@ -365,13 +363,13 @@ class WhatsAppDaemon {
     await this.connect();
   }
 
-  private async handleSendCommand(
-    text: string,
-    contextRef?: string,
-    pendingAction?: PendingActionRequest,
-    targetJid?: string,
-    targetUserId?: string,
-  ): Promise<DaemonResponse> {
+  private async handleSendCommand({
+    text,
+    contextRef,
+    pendingAction,
+    remoteJid: targetJid,
+    assistantMessageId,
+  }: Extract<DaemonCommand, { command: "send" }>): Promise<DaemonResponse> {
     if (this.status === "auth_required" || this.status === "logged_out") {
       return {
         ok: false,
@@ -391,91 +389,65 @@ class WhatsAppDaemon {
     }
 
     const config = await loadWhatsAppConfig();
-    const remoteJids = targetJid
-      ? [targetJid]
-      : targetUserId
-        ? resolveBroadcastJidsForUser(targetUserId, config)
-        : [];
-
-    if (remoteJids.length === 0) {
+    if (assistantMessageId !== undefined && (!assistantMessageId || !targetJid)) {
+      return { ok: false, status: "failed", error: "Invalid WhatsApp turn destination" };
+    }
+    const address = targetJid ?? config.pairingPhoneNumber;
+    const remoteJid = address && toWhatsAppJid(address);
+    if (!remoteJid || !isAuthorizedWhatsAppJid(config, remoteJid)) {
       return {
         ok: false,
         status: "failed",
-        error: "Missing WhatsApp target: send requires remoteJid or targetUserId.",
+        error: "Specify an authorized WhatsApp destination with --to",
+      };
+    }
+    const messageId = generateMessageIDV2(this.socket.user?.id); // Echoes can arrive before sendMessage resolves.
+    const action =
+      pendingAction &&
+      createPendingAction(this.db, { ...pendingAction, channel: "whatsapp", contextRef });
+    const { row, reserved } = reserveWhatsAppDelivery(this.db, {
+      waMessageId: messageId,
+      remoteJid,
+      assistantMessageId,
+      body: text,
+      contextRef: action?.context_ref ?? contextRef,
+    });
+    if (!reserved) {
+      return {
+        ok: row.status === "sent" || row.status === "delivered",
+        status: row.status,
+        rowId: row.id,
+        messageId: row.wa_message_id ?? undefined,
+        error: row.error_message ?? undefined,
+      };
+    }
+    try {
+      await this.socket.sendPresenceUpdate("composing", remoteJid).catch(() => {});
+      await delay(config.typingDelayMs);
+      const result = await this.socket.sendMessage(remoteJid, { text }, { messageId });
+      if (!result?.key.id) throw new Error("WhatsApp send did not return a message id");
+      markWhatsAppMessageSent(this.db, row.id, result.key.id);
+      return {
+        ok: true,
+        status: "sent",
+        rowId: row.id,
+        messageId: result.key.id,
+        contextRef: row.context_ref ?? undefined,
         daemon: this.snapshot(),
       };
-    }
-
-    let firstRowId: number | undefined;
-    let firstMessageId: string | undefined;
-    let firstContextRef: string | undefined;
-    const errors: string[] = [];
-
-    for (const remoteJid of remoteJids) {
-      const pending = createOutboundPendingMessage(this.db, {
-        waMessageId: null,
-        remoteJid,
-        body: text,
-        contextRef: contextRef ?? null,
-      });
-      firstRowId ??= pending.id;
-
-      let resolvedContextRef = contextRef ?? pending.context_ref ?? undefined;
-      if (pendingAction) {
-        const action = createPendingAction(this.db, {
-          channel: "whatsapp",
-          contextRef: resolvedContextRef,
-          kind: pendingAction.kind,
-          promptText: pendingAction.promptText,
-          relatedSessionId: pendingAction.relatedSessionId,
-          relatedTodoistTaskId: pendingAction.relatedTodoistTaskId,
-        });
-        resolvedContextRef = action.context_ref ?? action.action_id;
-        if (resolvedContextRef !== pending.context_ref) {
-          this.db
-            .prepare("UPDATE whatsapp_messages SET context_ref = ? WHERE id = ?")
-            .run(resolvedContextRef, pending.id);
-        }
-      }
-      firstContextRef ??= resolvedContextRef;
-
-      const sendOnce = async (): Promise<{ id?: string }> => {
-        await this.socket?.sendPresenceUpdate("composing", remoteJid);
-        await delay(config.typingDelayMs);
-        const result = await this.socket?.sendMessage(remoteJid, { text });
-        await this.socket?.sendPresenceUpdate("paused", remoteJid);
-        return { id: result?.key.id ?? undefined };
+    } catch (error) {
+      const message = formatError(error);
+      markWhatsAppMessageFailed(this.db, row.id, message);
+      return {
+        ok: false,
+        status: "failed",
+        rowId: row.id,
+        error: message,
+        daemon: this.snapshot(),
       };
-
-      try {
-        let result = await sendOnce();
-        if (!result.id) {
-          await delay(500);
-          result = await sendOnce();
-        }
-
-        if (!result.id) {
-          throw new Error("WhatsApp send did not return a message id");
-        }
-
-        firstMessageId ??= result.id;
-        markWhatsAppMessageSent(this.db, pending.id, result.id);
-      } catch (error) {
-        const message = formatError(error);
-        errors.push(`${remoteJid}: ${message}`);
-        markWhatsAppMessageFailed(this.db, pending.id, message);
-      }
+    } finally {
+      void this.socket?.sendPresenceUpdate("paused", remoteJid).catch(() => {});
     }
-
-    return {
-      ok: errors.length === 0,
-      status: errors.length === 0 ? "sent" : "failed",
-      ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
-      messageId: firstMessageId,
-      rowId: firstRowId,
-      contextRef: firstContextRef,
-      daemon: this.snapshot(),
-    };
   }
 
   async stop(): Promise<void> {
@@ -487,6 +459,7 @@ class WhatsAppDaemon {
       this.socket?.ev.removeAllListeners("connection.update");
       this.socket?.ev.removeAllListeners("messages.upsert");
       this.socket?.ev.removeAllListeners("message-receipt.update");
+      this.socket?.ev.removeAllListeners("messages.update");
       this.socket?.ws.close();
     } catch (error) {
       logger.warn({ err: error }, "failed to close WhatsApp socket cleanly");
@@ -533,4 +506,4 @@ async function main(): Promise<void> {
   await daemon.start();
 }
 
-await main();
+if (import.meta.main) await main();

@@ -79,18 +79,18 @@ if (process.argv[2] !== "--fixture") {
     return row.session_file;
   }
   try {
-    const first = await manager.createDefault([], "owner");
+    const first = await manager.createDefault([]);
     check(first.swimlaneId);
     const before = files();
     db.exec(
       "CREATE TRIGGER fail_insert BEFORE INSERT ON swimlanes BEGIN SELECT RAISE(ABORT,'fixture failure'); END",
     );
-    await assert.rejects(manager.resetDefault([], "owner"), /fixture failure/);
+    await assert.rejects(manager.resetDefault([]), /fixture failure/);
     assert.equal(manager.getDefault(), first);
     assert.equal(getSwimlaneById(db, first.swimlaneId)?.status, "waiting_for_user");
     assert.deepEqual(files(), before);
     db.exec("DROP TRIGGER fail_insert");
-    const replacement = await manager.resetDefault([], "owner");
+    const replacement = await manager.resetDefault([]);
     assert.notEqual(replacement.swimlaneId, first.swimlaneId);
     check(replacement.swimlaneId);
     assert.equal(manager.get(first.swimlaneId), undefined);
@@ -98,7 +98,7 @@ if (process.argv[2] !== "--fixture") {
 
     let unrelated = "";
     await assert.rejects(
-      manager.create("orchestrator", {
+      manager.create({
         name: "failed",
         cwd: config.projectsDir,
         customTools(id) {
@@ -146,10 +146,9 @@ if (process.argv[2] !== "--fixture") {
     check(empty.id);
     assert.equal(manager.get(empty.id)?.runtime?.session.messages.length, 0);
 
-    const pending = manager.create("orchestrator", {
+    const pending = manager.create({
       name: "empty",
       cwd: config.projectsDir,
-      userId: "owner",
       customTools(id) {
         assert.equal(getSwimlaneById(db, id), null);
         assert.equal(manager.get(id), undefined);
@@ -224,7 +223,7 @@ if (process.argv[2] !== "--fixture") {
     const fork = await runtime.forkSwimlane(id);
     assert.notEqual(fork.id, id);
     check(fork.id);
-    assert.equal(getSwimlaneById(db, fork.id)?.user_id, "owner");
+    assert.equal(getSwimlaneById(db, fork.id)?.user_id, "default_user");
     assert.equal(manager.get(fork.id)?.runtime?.session.messages.length, session.messages.length);
     assert.equal(fs.readFileSync(file, "utf8"), original);
 
@@ -237,11 +236,7 @@ if (process.argv[2] !== "--fixture") {
     const { insertSession, getSessionById, markSessionEnded, updateSessionStop } = await import(
       "../blackboard/query-sessions.ts"
     );
-    const other = await manager.create("default", {
-      name: "other",
-      cwd: config.projectsDir,
-      userId: "other",
-    });
+    const other = await manager.create({ name: "other", cwd: config.projectsDir });
     const oldId = replacement.swimlaneId;
     for (const [child, parent] of [
       ["working", oldId],
@@ -273,13 +268,13 @@ if (process.argv[2] !== "--fixture") {
     db.exec(
       "CREATE TRIGGER fail_handoff AFTER UPDATE OF swimlane_id ON sessions BEGIN SELECT RAISE(ABORT,'handoff failed'); END",
     );
-    await assert.rejects(manager.resetDefault([], "owner"), /handoff failed/);
+    await assert.rejects(manager.resetDefault([]), /handoff failed/);
     db.exec("DROP TRIGGER fail_handoff");
     assert.equal(manager.getDefault(), replacement);
     assert.equal(getSwimlaneById(db, oldId)?.status, "waiting_for_user");
     assert.deepEqual(children(), originalChildren);
     assert.deepEqual(files(), previousFiles);
-    const next = await manager.resetDefault([], "owner");
+    const next = await manager.resetDefault([]);
     const nextId = next.swimlaneId;
     check(nextId);
     assert.equal(

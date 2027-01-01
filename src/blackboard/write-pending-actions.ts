@@ -5,7 +5,7 @@ import type {
   PendingActionRow,
 } from "../contracts/index.ts";
 import type { BlackboardDatabase } from "./db.ts";
-import { getLatestPendingAction, getPendingActionByContextRef } from "./query-whatsapp.ts";
+import { getPendingActionByContextRef } from "./query-whatsapp.ts";
 
 type CreatePendingActionInput = {
   actionId?: string;
@@ -80,18 +80,4 @@ export function resolvePendingActionByContextRef(
     "SELECT * FROM pending_actions WHERE action_id = ?",
     action.action_id,
   )!;
-}
-
-export function resolveLatestPendingAction(
-  db: BlackboardDatabase,
-  resolutionPayload: ActionResolutionPayload,
-  resolvedAt?: string,
-): PendingActionRow | undefined {
-  const action = getLatestPendingAction(db, "whatsapp");
-  if (!action) {
-    return undefined;
-  }
-
-  const contextRef = action.context_ref ?? action.action_id;
-  return resolvePendingActionByContextRef(db, contextRef, resolutionPayload, resolvedAt);
 }

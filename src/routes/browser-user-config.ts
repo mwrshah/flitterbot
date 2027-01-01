@@ -7,12 +7,11 @@ export function handleBrowserUserConfigGetRoute(
   runtime: ControlSurfaceRuntime,
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  userId: string,
 ) {
   if (!requireBearer(req, runtime.config.controlSurfaceToken)) {
     return sendJson(res, 401, { ok: false, error: "unauthorized" });
   }
-  const config = getUserConfig(runtime.blackboard, userId);
+  const config = getUserConfig(runtime.blackboard);
   return sendJson(res, 200, { config });
 }
 
@@ -20,7 +19,6 @@ export async function handleBrowserUserConfigPutRoute(
   runtime: ControlSurfaceRuntime,
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  userId: string,
 ) {
   if (!requireBearer(req, runtime.config.controlSurfaceToken)) {
     return sendJson(res, 401, { ok: false, error: "unauthorized" });
@@ -43,6 +41,6 @@ export async function handleBrowserUserConfigPutRoute(
     }
   }
 
-  setUserConfig(runtime.blackboard, userId, body.config);
+  setUserConfig(runtime.blackboard, body.config);
   return sendJson(res, 200, { ok: true });
 }

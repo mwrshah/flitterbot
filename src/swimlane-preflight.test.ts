@@ -60,7 +60,7 @@ test("offline cutover preserves ownership and history; failed commit restores bo
   writeFileSync(source, history);
   writeFileSync(child, fork);
   db.exec(`
-    CREATE TABLE whatsapp_messages (body, context_ref, status, created_at);
+    CREATE TABLE whatsapp_messages (wa_message_id, remote_jid, body, context_ref, status, created_at);
     CREATE TABLE pending_actions (context_ref, prompt_text, resolution_payload, status, created_at);
     CREATE TABLE user_config (value);
     INSERT INTO streams (id,status) VALUES ('${old}','closed'), ('fork-lane','open');

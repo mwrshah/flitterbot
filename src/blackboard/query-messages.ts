@@ -90,7 +90,6 @@ export function getRecentDefaultMessages(
      JOIN messages current ON current.id = ? AND current.swimlane_id = m.swimlane_id
      WHERE m.swimlane_id = ? AND m.direction = 'inbound' AND m.sender = 'user'
        AND m.source = current.source AND (m.source = 'web' OR (m.source = 'whatsapp'
-         AND json_extract(m.metadata, '$.whatsapp_user_id') IS json_extract(current.metadata, '$.whatsapp_user_id')
          AND json_extract(m.metadata, '$.remote_jid') IS json_extract(current.metadata, '$.remote_jid')))
        AND (? IS NULL OR datetime(m.created_at) > datetime(?))
      ORDER BY admitted.key DESC LIMIT 10`,
@@ -143,12 +142,7 @@ export function getInputSurfaceHistory(
 export function getRecentConversationBySwimlane(
   db: BlackboardDatabase,
   maxPerSwimlane: number,
-  userId?: string | null,
 ): Map<string, ConversationSnippet[]> {
-  const ownerClause = userId === undefined ? "" : "AND w.user_id IS ?";
-  const params: Array<string | number | null> = [];
-  if (userId !== undefined) params.push(userId);
-  params.push(maxPerSwimlane);
   const rows = db.all<ConversationSnippet>(
     `SELECT swimlane_id, swimlane_name, content, source, created_at, direction, sender
      FROM (
@@ -156,11 +150,11 @@ export function getRecentConversationBySwimlane(
               m.direction, m.sender,
               ROW_NUMBER() OVER (PARTITION BY m.swimlane_id ORDER BY m.created_at DESC, m.id DESC) AS rn
        FROM messages m JOIN swimlanes w ON w.id = m.swimlane_id
-         AND w.status != 'closed' AND w.type = 'orchestrator' ${ownerClause}
+         AND w.status != 'closed' AND w.type = 'orchestrator'
        WHERE (m.source IN ('web', 'whatsapp') AND m.direction = 'inbound' AND m.sender = 'user')
           OR (m.source = 'swimlane_outbound' AND m.direction = 'outbound')
      ) WHERE rn <= ? ORDER BY swimlane_id, created_at DESC`,
-    ...params,
+    maxPerSwimlane,
   );
   const grouped = new Map<string, ConversationSnippet[]>();
   for (const row of rows) {

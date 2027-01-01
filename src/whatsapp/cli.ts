@@ -68,12 +68,13 @@ async function run(): Promise<void> {
     }
     case "send": {
       const contextRef = takeFlag(args, "--context");
+      const remoteJid = takeFlag(args, "--to");
       const text = args.join(" ").trim();
       if (!text) {
-        throw new Error('Usage: flitterbot-wa send "message" [--context ref]');
+        throw new Error('Usage: flitterbot-wa send "message" [--to JID] [--context ref]');
       }
 
-      const result = await sendWhatsAppViaDaemon({ text, contextRef });
+      const result = await sendWhatsAppViaDaemon({ text, contextRef, remoteJid });
       printJson(result);
       process.exit(result.ok ? 0 : 1);
       return;

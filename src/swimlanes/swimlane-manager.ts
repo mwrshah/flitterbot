@@ -47,7 +47,6 @@ export { formatSwimlanePrompt };
 type CreateInput = {
   name: string;
   cwd: string;
-  userId?: string | null;
   repoPath?: string | null;
   worktreePath?: string | null;
   baseBranch?: string | null;
@@ -375,6 +374,8 @@ export class SwimlaneManager {
     return this.withOperation(context, async () => {
       const row = getSwimlaneById(this.blackboard, context.swimlaneId);
       if (!row) throw new Error(`Swimlane ${context.swimlaneId} does not exist`);
+      if (row.type === "default" && row.status === "closed")
+        throw new Error("An archived default cannot be reopened");
       if (row.status !== "closed" && row.status !== "crashed") {
         throw new Error("Swimlane is neither closed nor crashed");
       }
@@ -558,31 +559,15 @@ export class SwimlaneManager {
 
   private readonly creatingNames = new Set<string>();
 
-  async createDefault(
-    customTools: CreateInput["customTools"],
-    sessionUser: string | null,
-  ): Promise<ManagedSwimlane> {
-    return this.spawn(
-      "default",
-      {
-        name: "flitterbot",
-        cwd: this.config.projectsDir,
-        userId: sessionUser,
-        customTools,
-      },
-      true,
-    );
+  createDefault(customTools: CreateInput["customTools"]) {
+    return this.spawn("default", { name: "flitterbot", cwd: this.config.projectsDir, customTools });
   }
 
-  async create(type: SwimlaneType, input: CreateInput): Promise<ManagedSwimlane> {
-    return this.spawn(type, input, false);
+  create(input: CreateInput) {
+    return this.spawn("orchestrator", input);
   }
 
-  private async spawn(
-    type: SwimlaneType,
-    input: CreateInput,
-    primary: boolean,
-  ): Promise<ManagedSwimlane> {
+  private async spawn(type: SwimlaneType, input: CreateInput): Promise<ManagedSwimlane> {
     const config = this.config;
     let name = input.name;
     while (this.creatingNames.has(name.toLowerCase()) || getSwimlaneByName(this.blackboard, name)) {
@@ -618,7 +603,6 @@ export class SwimlaneManager {
         id,
         name,
         type,
-        userId: input.userId ?? null,
         runtimeInstanceId: this.runtimeInstanceId,
         pid: process.pid,
         sessionFile: session.sessionFile,
@@ -634,7 +618,7 @@ export class SwimlaneManager {
         lastEventAt: new Date().toISOString(),
       };
       prepared.assertOwned();
-      if (primary) {
+      if (type === "default") {
         const replacement = replaceDefaultSwimlane(
           this.blackboard,
           { ...row, type: "default" },
@@ -662,7 +646,7 @@ export class SwimlaneManager {
       }
     }
 
-    if (primary) {
+    if (type === "default") {
       for (const row of previous) {
         const old = this.swimlanes.get(row.id);
         if (!old) continue;
@@ -723,8 +707,7 @@ export class SwimlaneManager {
     });
 
     this.swimlanes.set(row.id, managed);
-    if (row.type === "default" && row.sort_order === null && !this.primaryDefault)
-      this.primaryDefault = managed;
+    if (row.type === "default") this.primaryDefault = managed;
     this.log(`rehydrated dormant ${row.type} swimlane "${row.name}" (${row.id})`);
     return managed;
   }
@@ -899,12 +882,9 @@ export class SwimlaneManager {
     return managed;
   }
 
-  async resetDefault(
-    customTools: CreateInput["customTools"],
-    sessionUser: string | null,
-  ): Promise<ManagedSwimlane> {
+  async resetDefault(customTools: CreateInput["customTools"]): Promise<ManagedSwimlane> {
     const previousId = this.primaryDefault?.swimlaneId;
-    const replacement = await this.createDefault(customTools, sessionUser);
+    const replacement = await this.createDefault(customTools);
     this.log(`default swimlane reset: ${previousId ?? "none"} → ${replacement.swimlaneId}`);
     return replacement;
   }

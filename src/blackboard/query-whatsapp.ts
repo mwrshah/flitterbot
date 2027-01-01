@@ -1,101 +1,29 @@
-import type { DatabaseSync } from "node:sqlite";
-import type { PendingActionRow, WhatsAppMessageRow } from "../contracts/index.ts";
+import type { PendingActionRow } from "../contracts/index.ts";
+import type { BlackboardDatabase } from "./db.ts";
 
-type SqlDatabase = Pick<DatabaseSync, "prepare">;
-
-function maybeRow<T>(result: unknown): T | undefined {
-  return result as T | undefined;
+export function resolveWhatsAppReply(
+  db: Pick<BlackboardDatabase, "prepare">,
+  remoteJid: string,
+  stanzaId: string,
+) {
+  return db
+    .prepare(`
+    SELECT m.swimlane_id, m.id AS message_id
+    FROM whatsapp_messages w JOIN messages m ON m.id = w.assistant_message_id
+    WHERE w.id = (
+      SELECT min(id) FROM whatsapp_messages WHERE remote_jid = ? AND wa_message_id = ?
+      HAVING count(*) = 1
+    ) AND w.direction = 'outbound' AND w.status IN ('sent', 'delivered')
+      AND m.direction = 'outbound' AND m.source = 'swimlane_outbound' AND m.sender = 'pi'
+      AND m.swimlane_id IS NOT NULL
+  `)
+    .get(remoteJid, stanzaId) as { swimlane_id: string; message_id: string } | undefined;
 }
 
-export function getWhatsAppMessageByWaMessageId(
-  db: SqlDatabase,
-  waMessageId: string,
-): WhatsAppMessageRow | undefined {
-  return maybeRow<WhatsAppMessageRow>(
-    db
-      .prepare(
-        "SELECT * FROM whatsapp_messages WHERE wa_message_id = ? ORDER BY created_at DESC LIMIT 1",
-      )
-      .get(waMessageId),
-  );
-}
-
-export function getLatestPendingAction(
-  db: SqlDatabase,
-  channel = "whatsapp",
-): PendingActionRow | undefined {
-  return maybeRow<PendingActionRow>(
-    db
-      .prepare(
-        `SELECT *
-       FROM pending_actions
-       WHERE channel = ?
-         AND status = 'pending'
-       ORDER BY created_at DESC
-       LIMIT 1`,
-      )
-      .get(channel),
-  );
-}
-
-export function getPendingActionByContextRef(
-  db: SqlDatabase,
-  contextRef: string,
-): PendingActionRow | undefined {
-  return maybeRow<PendingActionRow>(
-    db
-      .prepare(
-        `SELECT *
-       FROM pending_actions
-       WHERE context_ref = ?
-         AND status = 'pending'
-       ORDER BY created_at DESC
-       LIMIT 1`,
-      )
-      .get(contextRef),
-  );
-}
-
-export function getLatestOutboundMessage(
-  db: SqlDatabase,
-  remoteJid?: string,
-): WhatsAppMessageRow | undefined {
-  return maybeRow<WhatsAppMessageRow>(
-    remoteJid
-      ? db
-          .prepare(
-            `SELECT *
-         FROM whatsapp_messages
-         WHERE direction = 'outbound'
-           AND remote_jid = ?
-         ORDER BY created_at DESC
-         LIMIT 1`,
-          )
-          .get(remoteJid)
-      : db
-          .prepare(
-            `SELECT *
-         FROM whatsapp_messages
-         WHERE direction = 'outbound'
-         ORDER BY created_at DESC
-         LIMIT 1`,
-          )
-          .get(),
-  );
-}
-
-export function getLatestOutboundWithContext(db: SqlDatabase): WhatsAppMessageRow | undefined {
-  return maybeRow<WhatsAppMessageRow>(
-    db
-      .prepare(
-        `SELECT *
-       FROM whatsapp_messages
-       WHERE direction = 'outbound'
-         AND context_ref IS NOT NULL
-         AND context_ref != ''
-       ORDER BY created_at DESC
-       LIMIT 1`,
-      )
-      .get(),
+export function getPendingActionByContextRef(db: BlackboardDatabase, contextRef: string) {
+  return db.get<PendingActionRow>(
+    `SELECT * FROM pending_actions
+    WHERE context_ref = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1`,
+    contextRef,
   );
 }

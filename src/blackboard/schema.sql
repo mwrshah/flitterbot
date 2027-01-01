@@ -1,4 +1,4 @@
--- Flitterbot blackboard schema (v27)
+-- Flitterbot blackboard schema (v28)
 -- Generated from src/contracts/blackboard.ts.
 PRAGMA journal_mode=WAL;
 PRAGMA busy_timeout=5000;
@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS whatsapp_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT, direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
   wa_message_id TEXT, remote_jid TEXT NOT NULL, body TEXT NOT NULL, context_ref TEXT,
+  assistant_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'delivered', 'failed')),
   error_message TEXT, created_at DATETIME NOT NULL DEFAULT (datetime('now')), processed_at DATETIME
 );
@@ -82,6 +83,8 @@ CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
 CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project);
 CREATE INDEX IF NOT EXISTS idx_sessions_last_event_at ON sessions(last_event_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_swimlane ON sessions(swimlane_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsapp_turn ON whatsapp_messages(assistant_message_id, remote_jid) WHERE assistant_message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_whatsapp_chat_message ON whatsapp_messages(remote_jid, wa_message_id);
 CREATE INDEX IF NOT EXISTS idx_whatsapp_status_created ON whatsapp_messages(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_pending_actions_status_created ON pending_actions(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_source_created ON messages(source, created_at);

@@ -61,7 +61,15 @@ export class SwimlaneState {
       this.currentItemAwaitingUserMessage = false;
       return this.snapshot.currentItem;
     }
-    return this.steeredItems.shift();
+    const admitted = this.steeredItems.shift();
+    const current = this.snapshot.currentItem;
+    if (current && admitted?.images?.length) {
+      this.snapshot.currentItem = {
+        ...current,
+        images: [...(current.images ?? []), ...admitted.images],
+      };
+    }
+    return admitted;
   }
 
   peekUserMessageItem(): QueueItem | undefined {

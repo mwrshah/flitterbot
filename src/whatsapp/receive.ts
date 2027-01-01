@@ -1,268 +1,116 @@
-import type { DatabaseSync } from "node:sqlite";
-import type { proto, WAMessage } from "@whiskeysockets/baileys";
-import pino from "pino";
-
-type SqlDatabase = Pick<DatabaseSync, "prepare">;
-
 import {
-  getLatestOutboundMessage,
-  getWhatsAppMessageByWaMessageId,
-} from "../blackboard/query-whatsapp.ts";
-import {
-  insertInboundWhatsAppMessage,
-  resolveInboundContextRef,
-} from "../blackboard/write-whatsapp.ts";
+  type Contact,
+  isJidGroup,
+  jidNormalizedUser,
+  type WAMessage,
+  type WASocket,
+} from "@whiskeysockets/baileys";
+import type { BlackboardDatabase } from "../blackboard/db.ts";
 import { loadConfig } from "../config/load-config.ts";
-import { resolveUserForJid, type WhatsAppConfig } from "./config.ts";
+import { isAuthorizedWhatsAppJid, type WhatsAppConfig } from "./config.ts";
+import { downloadImage } from "./image.ts";
 
-const logger = pino({ level: process.env.FLITTERBOT_WA_LOG_LEVEL ?? "info" });
-const OUTBOUND_ECHO_WINDOW_MS = 5_000;
-
-function previewBody(value: string, max = 160): string {
-  return value.length <= max ? value : `${value.slice(0, max)}…`;
-}
-
-function parseTimestamp(value?: string | null): number | undefined {
-  if (!value) return undefined;
-  const timestamp = Date.parse(value);
-  return Number.isNaN(timestamp) ? undefined : timestamp;
-}
-
-function shouldFilterRecentOutboundEcho(db: SqlDatabase, message: WAMessage): boolean {
-  if (!message.key.fromMe) {
-    return false;
-  }
-
-  const latestOutbound = getLatestOutboundMessage(db, message.key.remoteJid ?? undefined);
-  const outboundTimestamp = parseTimestamp(latestOutbound?.created_at);
-  if (!latestOutbound || outboundTimestamp === undefined) {
-    return false;
-  }
-
-  return Date.now() - outboundTimestamp <= OUTBOUND_ECHO_WINDOW_MS;
-}
-
-function unwrapMessageContent(message: WAMessage): proto.IMessage | undefined {
+function extractReply(message: WAMessage) {
   let content = message.message;
-
-  while (content) {
-    const nested =
-      content.ephemeralMessage?.message ??
-      content.viewOnceMessage?.message ??
-      content.viewOnceMessageV2?.message ??
-      content.viewOnceMessageV2Extension?.message ??
-      content.documentWithCaptionMessage?.message;
-
-    if (!nested) {
-      break;
-    }
-
-    content = nested;
-  }
-
-  return content ?? undefined;
-}
-
-function extractConversationBody(message: WAMessage): string | undefined {
-  const content = unwrapMessageContent(message);
-  if (!content) {
-    return undefined;
-  }
-
-  return (
-    content.conversation ??
-    content.extendedTextMessage?.text ??
-    content.imageMessage?.caption ??
-    content.videoMessage?.caption ??
-    content.documentMessage?.caption ??
-    undefined
-  )?.trim();
-}
-
-function extractQuotedWaMessageId(message: WAMessage): string | undefined {
-  const content = unwrapMessageContent(message);
-
-  return (
-    content?.extendedTextMessage?.contextInfo?.stanzaId ??
-    content?.imageMessage?.contextInfo?.stanzaId ??
-    content?.videoMessage?.contextInfo?.stanzaId ??
-    undefined
-  );
-}
-
-export function getInboundMessageRejectionReason(
-  message: WAMessage,
-  acceptedInboundJids: Set<string>,
-): string | undefined {
-  if (message.key.fromMe) {
-    return undefined;
-  }
-
-  const remoteJid = message.key.remoteJid;
-  if (!remoteJid) {
-    return "missing_remote_jid";
-  }
-  const accepted = acceptedInboundJids;
-  if (!accepted.has(remoteJid)) {
-    return `unexpected_remote_jid:${remoteJid}`;
-  }
-  return undefined;
-}
-
-async function forwardInboundToControlSurface(input: {
-  body: string;
-  waMessageId?: string;
-  contextRef?: string;
-  remoteJid: string;
-  whatsappUserId?: string;
-}): Promise<void> {
-  const config = await loadConfig();
-  const url = `http://127.0.0.1:${config.controlSurfacePort}/message`;
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-
-  if (config.controlSurfaceToken) {
-    headers.Authorization = `Bearer ${config.controlSurfaceToken}`;
-  }
-
-  try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        text: input.body,
-        source: "whatsapp",
-        metadata: {
-          wa_message_id: input.waMessageId,
-          context_ref: input.contextRef,
-          remote_jid: input.remoteJid,
-          whatsapp_user_id: input.whatsappUserId,
-        },
-      }),
-    });
-
-    const responseText = await response.text();
-    if (!response.ok) {
-      logger.error(
-        {
-          url,
-          status: response.status,
-          waMessageId: input.waMessageId,
-          contextRef: input.contextRef,
-          remoteJid: input.remoteJid,
-          responseBody: responseText,
-          bodyPreview: previewBody(input.body),
-        },
-        "failed to forward inbound WhatsApp message to control surface",
-      );
+  for (let depth = 0; content; depth++) {
+    if (
+      depth > 5 ||
+      content.viewOnceMessage ||
+      content.viewOnceMessageV2 ||
+      content.viewOnceMessageV2Extension ||
+      content.imageMessage?.viewOnce
+    )
       return;
-    }
-
-    logger.info(
-      {
-        status: response.status,
-        waMessageId: input.waMessageId,
-        contextRef: input.contextRef,
-        remoteJid: input.remoteJid,
-        responseBody: responseText,
-        bodyPreview: previewBody(input.body),
-      },
-      "forwarded inbound WhatsApp message to control surface",
-    );
-  } catch (error) {
-    logger.error(
-      {
-        err: error,
-        url,
-        waMessageId: input.waMessageId,
-        contextRef: input.contextRef,
-        remoteJid: input.remoteJid,
-        bodyPreview: previewBody(input.body),
-      },
-      "network error forwarding inbound WhatsApp message to control surface",
-    );
+    const wrapped =
+      content.ephemeralMessage ??
+      content.documentWithCaptionMessage ??
+      content.associatedChildMessage ??
+      content.editedMessage;
+    if (!wrapped) break;
+    content = wrapped.message;
   }
+  if (content?.conversation) return { body: content.conversation.trim() };
+  const text = content?.extendedTextMessage;
+  const document = content?.documentMessage;
+  const media = content?.imageMessage ?? content?.videoMessage ?? document;
+  const body = (text ? text.text : media?.caption)?.trim() ?? "";
+  const isDocument = media === document && document?.mimetype?.startsWith("image/");
+  const image = text ? undefined : isDocument ? document : content?.imageMessage;
+  const context = (text ?? media)?.contextInfo;
+  const quotedWaMessageId =
+    context?.remoteJid && context.remoteJid !== message.key.remoteJid
+      ? undefined
+      : context?.stanzaId || undefined;
+  const isReply = Boolean(context?.quotedMessage || context?.stanzaId);
+  return { body, quotedWaMessageId, image, isDocument, isReply };
 }
 
-export async function persistInboundMessage(
-  db: SqlDatabase,
-  message: WAMessage,
-  config: WhatsAppConfig,
-): Promise<{ body?: string; contextRef?: string; rowId?: number }> {
-  const waMessageId = message.key.id ?? undefined;
-  const remoteJid = message.key.remoteJid ?? "";
-  const whatsappUserId = resolveUserForJid(remoteJid, config)?.userId;
+export class WhatsAppReceiver {
+  private readonly forwarding = new Set<string>();
 
-  const body = extractConversationBody(message);
-  if (!body) {
-    logger.info(
-      { waMessageId, remoteJid },
-      "ignored inbound WhatsApp message without supported text body",
-    );
-    return {};
-  }
-
-  try {
-    if (shouldFilterRecentOutboundEcho(db, message)) {
-      logger.info(
-        {
-          waMessageId,
-          remoteJid,
-          bodyPreview: previewBody(body),
-          windowMs: OUTBOUND_ECHO_WINDOW_MS,
-        },
-        "outbound echo — skipping forward and persistence",
+  async receive(
+    db: BlackboardDatabase,
+    message: WAMessage,
+    config: WhatsAppConfig,
+    self?: Contact,
+    refresh?: WASocket["updateMediaMessage"],
+  ): Promise<boolean> {
+    const { id, fromMe, participant } = message.key;
+    let remoteJid = message.key.remoteJid;
+    if (!id?.trim() || !remoteJid) return false;
+    if (fromMe) {
+      const selfJids = [self?.id, self?.lid, self?.phoneNumber].flatMap((jid) =>
+        jid ? [jidNormalizedUser(jid)] : [],
       );
-      return { body };
+      if (!selfJids.includes(remoteJid)) return false;
+      const paired = config.pairingPhoneNumber && `${config.pairingPhoneNumber}@s.whatsapp.net`;
+      if (paired && selfJids.includes(paired)) remoteJid = paired;
     }
-
-    if (waMessageId) {
-      const existing = getWhatsAppMessageByWaMessageId(db, waMessageId);
-      if (existing?.direction === "inbound") {
-        logger.info(
-          { rowId: existing.id, waMessageId, remoteJid: existing.remote_jid },
-          "duplicate inbound WhatsApp message — skipping forward and persistence",
-        );
-        return { body, contextRef: existing.context_ref ?? undefined, rowId: existing.id };
-      }
+    if (!isAuthorizedWhatsAppJid(config, remoteJid)) return false;
+    if (isJidGroup(remoteJid) && (!participant || !isAuthorizedWhatsAppJid(config, participant)))
+      return false;
+    const reply = extractReply(message);
+    if (!reply?.body && !reply?.image) return false;
+    const { body, quotedWaMessageId, image, isDocument } = reply;
+    const key = JSON.stringify([remoteJid, id]);
+    if (this.forwarding.has(key)) return false;
+    if (
+      db.get(
+        "SELECT 1 FROM whatsapp_messages WHERE remote_jid = ? AND wa_message_id = ?",
+        remoteJid,
+        id,
+      )
+    )
+      return true;
+    this.forwarding.add(key);
+    try {
+      const images = image
+        ? [await downloadImage(message, image, isDocument ? "document" : "image", refresh)]
+        : undefined;
+      const { controlSurfacePort, controlSurfaceToken } = await loadConfig();
+      const response = await fetch(`http://127.0.0.1:${controlSurfacePort}/message`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${controlSurfaceToken}`,
+        },
+        body: JSON.stringify({
+          text: body,
+          images,
+          source: "whatsapp",
+          metadata: {
+            wa_message_id: id,
+            quoted_wa_message_id: quotedWaMessageId,
+            is_reply: reply.isReply,
+            remote_jid: remoteJid,
+          },
+        }),
+      });
+      await response.body?.cancel();
+      if (!response.ok) throw new Error(`WhatsApp admission failed: HTTP ${response.status}`);
+      return true;
+    } finally {
+      this.forwarding.delete(key);
     }
-  } catch (error) {
-    logger.error(
-      { err: error, waMessageId, remoteJid, bodyPreview: previewBody(body) },
-      "failed echo/duplicate check — forwarding anyway (DB unavailable)",
-    );
-  }
-
-  await forwardInboundToControlSurface({ body, waMessageId, remoteJid, whatsappUserId });
-
-  try {
-    const quotedWaMessageId = extractQuotedWaMessageId(message);
-    const contextRef = resolveInboundContextRef(db, {
-      quotedWaMessageId,
-      fallbackChannel: "whatsapp",
-    });
-    const row = insertInboundWhatsAppMessage(db, { waMessageId, remoteJid, body, contextRef });
-
-    logger.info(
-      {
-        rowId: row.id,
-        waMessageId,
-        remoteJid: row.remote_jid,
-        whatsappUserId,
-        contextRef,
-        quotedWaMessageId,
-        bodyPreview: previewBody(body),
-      },
-      "persisted inbound WhatsApp message",
-    );
-
-    return { body, contextRef, rowId: row.id };
-  } catch (error) {
-    logger.error(
-      { err: error, waMessageId, remoteJid, bodyPreview: previewBody(body) },
-      "failed to persist inbound WhatsApp message — message was already forwarded to control surface",
-    );
-    return { body };
   }
 }

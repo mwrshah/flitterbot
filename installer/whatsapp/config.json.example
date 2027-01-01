@@ -1,8 +1,4 @@
 {
-  "defaultUser": "owner",
-  "users": {
-    "owner": []
-  },
-  "pairingPhoneNumber": "",
+  "allowedJids": [],
   "typingDelayMs": 800
 }

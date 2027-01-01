@@ -3,7 +3,7 @@ import type { Skill } from "@earendil-works/pi-coding-agent";
 import type { ShortcutActionId } from "../shortcuts/catalog.ts";
 import type { ShortcutBinding } from "../shortcuts/registry.ts";
 import type { ClaudeSessionStatus, SwimlaneStatus, SwimlaneType } from "./blackboard.ts";
-import type { ChatTimelineItem, MessageSource } from "./timeline.ts";
+import type { ChatTimelineItem, ImageAttachment, MessageSource } from "./timeline.ts";
 import type {
   SendMessageToTmuxSessionFailureReason,
   TmuxDeliveryMethod,
@@ -105,7 +105,7 @@ export interface MessageRequest {
   text: string;
   source?: MessageSource;
   metadata?: Record<string, unknown>;
-  images?: Array<{ data: string; mimeType: string }>;
+  images?: ImageAttachment[];
   targetSwimlaneId?: string;
 }
 

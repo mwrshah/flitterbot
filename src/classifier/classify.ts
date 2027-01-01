@@ -9,7 +9,7 @@ import {
   listOpenOrchestratorSwimlanes,
 } from "../blackboard/swimlanes.ts";
 import type { FlitterbotConfig } from "../config/schema.ts";
-import type { SwimlaneRow } from "../contracts/index.ts";
+import type { ImageAttachment, SwimlaneRow } from "../contracts/index.ts";
 import { buildClassificationPrompts } from "../prompts/classifier.ts";
 import { inferClassifierJson } from "./inference.ts";
 
@@ -76,26 +76,27 @@ export async function classifyMessage(
   modelRuntime: ModelRuntime,
   config: FlitterbotConfig,
   defaultSwimlaneId?: string,
-  ownerUser?: string,
+  images?: ImageAttachment[],
+  isReply = false,
 ): Promise<ClassificationResult> {
   if (shouldShortCircuitToDefault(message)) {
     console.log("[router] short-circuit to default agent: %s", message.slice(0, 120));
     return { swimlane: null, action: "none" };
   }
 
-  const swimlanes = listOpenOrchestratorSwimlanes(db, ownerUser);
+  const swimlanes = listOpenOrchestratorSwimlanes(db);
   if (swimlanes.length === 0) {
     console.log("[router] short-circuit: no open swimlanes, routing to default");
     return { swimlane: null, action: "none" };
   }
 
-  const recentConversation = getRecentConversationBySwimlane(db, 4, ownerUser);
-  const defaultBoundary = getLatestSwimlaneCreatedAt(db, ownerUser);
+  const recentConversation = getRecentConversationBySwimlane(db, 4);
+  const defaultBoundary = getLatestSwimlaneCreatedAt(db);
   const defaultConversation = defaultSwimlaneId
     ? getRecentDefaultConversation(db, defaultSwimlaneId, 4, defaultBoundary)
     : [];
   const prompts = buildClassificationPrompts(
-    message,
+    isReply ? `<reply to WhatsApp message>\n${message}` : message,
     swimlanes,
     recentConversation,
     defaultConversation,
@@ -108,7 +109,7 @@ export async function classifyMessage(
   logClassifierPrompt(prompts);
   let result: ClassifyResult;
   try {
-    const inferred = await inferClassifierJson(modelRuntime, config, prompts);
+    const inferred = await inferClassifierJson(modelRuntime, config, prompts, images);
     if (
       !inferred ||
       typeof inferred !== "object" ||

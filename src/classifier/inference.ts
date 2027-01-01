@@ -1,13 +1,15 @@
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { getSupportedThinkingLevels, type UserMessage } from "@earendil-works/pi-ai";
+import { type ModelRuntime, resizeImage } from "@earendil-works/pi-coding-agent";
 import { resolveModelEntry } from "../config/models.ts";
 import type { FlitterbotConfig } from "../config/schema.ts";
+import type { ImageAttachment } from "../contracts/index.ts";
 import type { ClassifierPrompts } from "../prompts/classifier.ts";
 
 export async function inferClassifierJson(
   modelRuntime: ModelRuntime,
   config: FlitterbotConfig,
   prompts: ClassifierPrompts,
+  images?: ImageAttachment[],
 ): Promise<unknown> {
   const modelEntry = resolveModelEntry(config);
   const model = modelRuntime.getModel(modelEntry.provider, modelEntry.modelId);
@@ -17,12 +19,29 @@ export async function inferClassifierJson(
     );
   }
 
+  let content: UserMessage["content"] = prompts.userPrompt;
+  if (images?.length) {
+    if (model.input.includes("image")) {
+      content = [{ type: "text", text: prompts.userPrompt }];
+      for (const image of images) {
+        const resized = await resizeImage(
+          Buffer.from(image.data, "base64"),
+          image.mimeType,
+          model.inputLimits?.images?.resize,
+        );
+        const { data, mimeType } = resized ?? image;
+        content.push({ type: "image", data, mimeType });
+      }
+    } else {
+      content += "\n<image received>";
+    }
+  }
   const reasoning = getSupportedThinkingLevels(model).find((level) => level !== "off");
   const response = await modelRuntime.completeSimple(
     model,
     {
       systemPrompt: prompts.systemPrompt,
-      messages: [{ role: "user", content: prompts.userPrompt, timestamp: Date.now() }],
+      messages: [{ role: "user", content, timestamp: Date.now() }],
     },
     reasoning ? { reasoning } : undefined,
   );

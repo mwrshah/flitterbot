@@ -56,6 +56,58 @@ export async function withConfiguration<R>(
     await store.close();
   }
 }
+function upgradeWhatsAppConfig(input: unknown) {
+  if (!input || typeof input !== "object" || Array.isArray(input))
+    throw new Error("Invalid WhatsApp configuration");
+  const {
+    users = {},
+    defaultUser,
+    recipientJid: _unused,
+    ...config
+  } = input as Record<string, unknown>;
+  if (config.allowedJids === undefined) {
+    if (!users || typeof users !== "object" || Array.isArray(users))
+      throw new Error("Invalid legacy WhatsApp users");
+    const keys = Object.keys(users);
+    const owner = defaultUser ?? (keys.length === 1 ? keys[0] : undefined);
+    if (keys.length && (typeof owner !== "string" || !Object.hasOwn(users, owner)))
+      throw new Error("Cannot identify the legacy WhatsApp owner. Set allowedJids explicitly.");
+    const ids =
+      typeof owner === "string" && keys.length ? (users as Record<string, unknown>)[owner] : [];
+    if (!Array.isArray(ids)) throw new Error("Invalid legacy WhatsApp identities");
+    config.allowedJids = ids;
+  }
+  return decodeWhatsAppConfig(config);
+}
+
+export async function migrateWhatsAppConfig(): Promise<void> {
+  const file = observe(WHATSAPP_CONFIG_PATH);
+  if (file) {
+    const raw = JSON.parse(file.bytes.toString("utf8"));
+    if (
+      raw &&
+      typeof raw === "object" &&
+      "allowedJids" in raw &&
+      !("users" in raw || "defaultUser" in raw || "recipientJid" in raw)
+    )
+      return;
+  }
+  preflightConfiguration();
+  const store = openLocalJsonDocuments(BLACKBOARD_PATH);
+  try {
+    const document = store.document({
+      ...configurationDefinitions["whatsapp-config"],
+      decode: upgradeWhatsAppConfig,
+    });
+    await document.syncAndRead();
+    if (file) await document.update(decodeWhatsAppConfig);
+  } catch (error) {
+    if (file || !(error instanceof Error && error.name === "UninitializedDocument")) throw error;
+  } finally {
+    await store.close();
+  }
+}
+
 export function readConfiguration(name: ConfigurationName): Promise<DeepReadonly<Configuration>> {
   return withConfiguration(name, (document) => document.syncAndRead());
 }

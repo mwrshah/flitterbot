@@ -25,7 +25,6 @@ import {
 } from "./blackboard/query-sessions.ts";
 import {
   deleteClosedSwimlanes,
-  getLatestDefaultSwimlane,
   getLatestSwimlaneCreatedAt,
   getSwimlaneById,
   getSwimlaneByName,
@@ -38,10 +37,11 @@ import {
 } from "./blackboard/swimlanes.ts";
 import { createQueryBlackboardTool } from "./blackboard/tool-query-blackboard.ts";
 import { classifyContextRelevance } from "./classifier/context-relevance.ts";
-import { updateConfiguration } from "./config/documents.ts";
+import { migrateWhatsAppConfig, updateConfiguration } from "./config/documents.ts";
 import { loadConfig } from "./config/load-config.ts";
 import { resolveModelEntry, resolveModelEntryId } from "./config/models.ts";
 import type { FlitterbotConfig } from "./config/schema.ts";
+import { DEFAULT_USER_ID } from "./contracts/blackboard.ts";
 import type {
   ClaudeHookPayload,
   ControlSurfaceWebSocketClientEvent,
@@ -51,6 +51,7 @@ import type {
   DaemonResponse,
   DirectSessionMessageResponse,
   HookResponse,
+  ImageAttachment,
   MessageMetadata,
   RuntimeWhatsAppControlResponse,
   ClaudeSessionListItem as SessionListItem,
@@ -87,7 +88,6 @@ import { fireAndForgetPeriodicTaskSync } from "./tasks/periodic-sync.ts";
 import { killTmuxSession } from "./tmux-sessions/tmux.ts";
 import { readTranscriptPage } from "./transcript/transcript.ts";
 import { sendDaemonCommand } from "./whatsapp/ipc.ts";
-import { loadWhatsAppConfig } from "./whatsapp/load-config.ts";
 import { getWhatsAppStatusSignalPath } from "./whatsapp/paths.ts";
 import {
   getDaemonStatus,
@@ -99,13 +99,24 @@ import { type WebSocketClient, WebSocketHub } from "./ws/hub.ts";
 
 type EnqueueInput = {
   text: string;
-  source: QueueSource;
-  metadata?: MessageMetadata;
   webClientId?: string;
-  images?: Array<{ data: string; mimeType: string }>;
+  images?: ImageAttachment[];
   serverMessageId?: string;
-  targetSwimlaneId?: string;
-};
+} & (
+  | {
+      source: "whatsapp";
+      targetSwimlaneId: string;
+      metadata: MessageMetadata & {
+        remote_jid: string;
+        wa_message_id: string;
+      };
+    }
+  | {
+      source: Exclude<QueueSource, "whatsapp">;
+      targetSwimlaneId?: string;
+      metadata?: MessageMetadata;
+    }
+);
 
 const ACCEPTED_HOOK_EVENTS = new Set(["session-start", "stop", "session-end"]);
 
@@ -173,22 +184,21 @@ export class ControlSurfaceRuntime {
 
   async start(): Promise<void> {
     this.ensurePidFile();
+    await migrateWhatsAppConfig();
     await createPiModelRuntime(this.config.controlSurfaceAgentDir, {
       allowModelNetwork: true,
     });
 
     this.swimlaneManager.reconcileAllSwimlaneSessionFiles();
 
-    const defaultUser = (await loadWhatsAppConfig()).defaultUser;
     if (this.config.wipeStreamsOnStart) {
       const closed = deleteClosedSwimlanes(this.blackboard);
       if (closed > 0)
         this.log(`wiped ${closed} closed swimlane(s) on startup (wipeStreamsOnStart=true)`);
     }
 
-    const primary = await this.swimlaneManager.createDefault(
-      (id) => this.createCustomTools("default", id),
-      defaultUser ?? null,
+    const primary = await this.swimlaneManager.createDefault((id) =>
+      this.createCustomTools("default", id),
     );
     fireAndForgetPeriodicTaskSync(this.config, this.log.bind(this));
 
@@ -206,7 +216,6 @@ export class ControlSurfaceRuntime {
     if (openSwimlanes.length > 1) {
       this.log(`rehydrated ${openSwimlanes.length - 1} persisted swimlane(s)`);
     }
-    await this.ensureWhatsAppUserDefaultSwimlanes();
 
     await this.ensureWhatsAppDaemon();
     await this.refreshWhatsAppStatus();
@@ -257,6 +266,41 @@ export class ControlSurfaceRuntime {
     });
   }
 
+  availableSwimlane(id?: string) {
+    if (!id) return;
+    const managed = this.swimlaneManager.get(id);
+    if (!managed?.queue.acceptingMessages || managed.closeRequested) return;
+    const row = getSwimlaneById(this.blackboard, id);
+    if (row && row.status !== "closed" && row.status !== "crashed") return row;
+  }
+
+  async classifyTarget(
+    text: string,
+    images?: ImageAttachment[],
+    isReply = false,
+  ): Promise<SwimlaneRoutingMeta> {
+    try {
+      const { classifyMessage } = await import("./classifier/classify.ts");
+      const result = await classifyMessage(
+        text,
+        this.blackboard,
+        await this.resolveModelRuntime(),
+        this.config,
+        this.swimlaneManager.getDefault()?.swimlaneId,
+        images,
+        isReply,
+      );
+      const match = this.availableSwimlane(result.swimlane?.id);
+      if (match)
+        return { router_action: "matched", swimlane_id: match.id, swimlane_name: match.name };
+    } catch (error) {
+      this.log(
+        `router classification failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return { router_action: "default" };
+  }
+
   enqueue(
     input: EnqueueInput,
   ):
@@ -275,13 +319,8 @@ export class ControlSurfaceRuntime {
         (!!targetSwimlaneId && targetSwimlaneId === defaultSwimlaneId);
       if (targetsDefaultSession) {
         this.log("/clear: replacing default swimlane");
-        void loadWhatsAppConfig()
-          .then(({ defaultUser }) =>
-            this.swimlaneManager.resetDefault(
-              (id) => this.createCustomTools("default", id),
-              defaultUser ?? null,
-            ),
-          )
+        void this.swimlaneManager
+          .resetDefault((id) => this.createCustomTools("default", id))
           .then((replacement) => {
             this.announceSwimlaneCreation(replacement);
             fireAndForgetPeriodicTaskSync(this.config, this.log.bind(this));
@@ -354,13 +393,7 @@ export class ControlSurfaceRuntime {
     const item: QueueItem = {
       id: crypto.randomUUID(),
       source: input.source,
-      whatsappReply:
-        input.source === "whatsapp"
-          ? {
-              targetUserId: metadataString(input.metadata, "whatsapp_user_id"),
-              remoteJid: metadataString(input.metadata, "remote_jid"),
-            }
-          : undefined,
+      whatsappReplyJid: input.source === "whatsapp" ? input.metadata.remote_jid : undefined,
       sender,
       text: input.text,
       metadata: input.metadata,
@@ -814,7 +847,7 @@ export class ControlSurfaceRuntime {
           worktreePath: row.worktree_path,
           baseBranch: row.base_branch,
           pinned: Boolean(row.pinned),
-          userId: row.user_id,
+          userId: DEFAULT_USER_ID,
           sortOrder: row.sort_order,
           downstreamSessionCount: downstreamCounts.get(row.id) ?? 0,
           createdAt: row.created_at,
@@ -1043,7 +1076,7 @@ export class ControlSurfaceRuntime {
         );
       }
 
-      if (pendingSurface && persistedId) {
+      if (persistedId) {
         const surfacedPayload: SwimlaneSurfacedWebSocketEvent = {
           type: "swimlane_surfaced",
           message: pendingSurface,
@@ -1053,9 +1086,7 @@ export class ControlSurfaceRuntime {
         this.wsHub.broadcast(surfacedPayload);
       }
 
-      if (!item.whatsappReply) return;
-      const { targetUserId, remoteJid } = item.whatsappReply;
-      if (!targetUserId && !remoteJid) return;
+      if (!item.whatsappReplyJid || !persistedId) return;
 
       const surfaceText = managed.swimlaneName
         ? `*[${managed.swimlaneName}]* ${finalText}`
@@ -1068,11 +1099,13 @@ export class ControlSurfaceRuntime {
           : surfaceText;
 
       try {
-        await this.sendWhatsAppCommand({
+        const result = await this.sendWhatsAppCommand({
           command: "send",
           text: waText,
-          ...(targetUserId ? { targetUserId } : { remoteJid }),
+          remoteJid: item.whatsappReplyJid,
+          assistantMessageId: persistedId,
         });
+        if (!result.ok) throw new Error(result.error ?? result.status);
       } catch (error) {
         this.log(
           `auto-surface to WhatsApp failed (len=${surfaceText.length}): ${error instanceof Error ? error.message : String(error)}`,
@@ -1160,8 +1193,6 @@ export class ControlSurfaceRuntime {
   private async createSwimlaneWithSession(opts: {
     name: string;
     cwd: string;
-    type?: SwimlaneType;
-    userId?: string;
     repoPath?: string;
     worktreePath?: string;
     baseBranch?: string;
@@ -1174,16 +1205,14 @@ export class ControlSurfaceRuntime {
       throw new Error(`cwd path "${opts.cwd}" does not exist`);
     }
     try {
-      const type = opts.type ?? "orchestrator";
-      const managed = await this.swimlaneManager.create(type, {
+      const managed = await this.swimlaneManager.create({
         name: opts.name,
         cwd: opts.cwd,
-        userId: opts.userId,
         repoPath: opts.repoPath ?? opts.cwd,
         worktreePath: opts.worktreePath,
         baseBranch: opts.baseBranch,
         fork: opts.fork,
-        customTools: (id) => this.createCustomTools(type, id),
+        customTools: (id) => this.createCustomTools("orchestrator", id),
       });
       this.announceSwimlaneCreation(managed);
       return { ok: true, id: managed.swimlaneId, name: managed.swimlaneName, managed };
@@ -1217,13 +1246,7 @@ export class ControlSurfaceRuntime {
       ? getSwimlaneById(this.blackboard, input.sourceSwimlaneId)
       : undefined;
     if (input?.sourceSwimlaneId && !source) throw new Error("Source swimlane not found");
-    const userId = source?.user_id ?? (await loadWhatsAppConfig()).defaultUser ?? undefined;
-
-    const result = await this.createSwimlaneWithSession({
-      name,
-      cwd: effectiveCwd,
-      userId,
-    });
+    const result = await this.createSwimlaneWithSession({ name, cwd: effectiveCwd });
     if (!result.ok) throw result.spawnError;
 
     let warning: string | undefined;
@@ -1546,66 +1569,12 @@ export class ControlSurfaceRuntime {
       repoPath: sourceSwimlane.repo_path ?? cwd,
       ...(sourceSwimlane.worktree_path ? { worktreePath: sourceSwimlane.worktree_path } : {}),
       ...(sourceSwimlane.base_branch ? { baseBranch: sourceSwimlane.base_branch } : {}),
-      userId: sourceSwimlane.user_id ?? undefined,
       fork: { file: sourceFile, id: sourceSwimlaneId, entryId },
     });
     if (!result.ok) throw result.spawnError;
 
     this.log(`forked swimlane "${sourceSwimlane.name}" \u2192 "${result.name}" (${result.id})`);
     return { id: result.id, name: result.name };
-  }
-
-  private async ensureWhatsAppUserDefaultSwimlanes(): Promise<void> {
-    if (!this.whatsappEnabled) return;
-
-    const config = await loadWhatsAppConfig();
-    for (const userId of Object.keys(config.users)) {
-      if (config.defaultUser === userId) continue;
-
-      let swimlane = getLatestDefaultSwimlane(this.blackboard, userId);
-      if (swimlane?.status === "closed") {
-        await this.reopenSwimlane(swimlane.id);
-        swimlane = getSwimlaneById(this.blackboard, swimlane.id);
-      }
-      if (!swimlane) {
-        const created = await this.createWhatsAppDefaultSwimlane(`flitterbot: ${userId}`, userId);
-        this.log(`created WhatsApp default swimlane for user "${userId}" (${created.id})`);
-        continue;
-      }
-      if (!this.swimlaneManager.get(swimlane.id)) this.swimlaneManager.rehydrateSwimlane(swimlane);
-    }
-  }
-
-  private async createWhatsAppDefaultSwimlane(
-    swimlaneName: string,
-    userId: string,
-  ): Promise<{ id: string; name: string }> {
-    const spawn = await this.createSwimlaneWithSession({
-      name: swimlaneName,
-      cwd: this.config.projectsDir,
-      type: "default",
-      userId,
-    });
-    if (!spawn.ok) throw spawn.spawnError;
-    this.enqueueDefaultSwimlaneFirstMessage(spawn.managed);
-    return { id: spawn.id, name: spawn.name };
-  }
-
-  private enqueueDefaultSwimlaneFirstMessage(managed: ManagedSwimlane): void {
-    const text = this.config.defaultAgentFirstMessage.trim();
-    if (!text || !managed.swimlaneId) return;
-    managed.queue.enqueue({
-      id: `default-swimlane-init-${managed.swimlaneId}`,
-      text,
-      source: "init",
-      sender: "system",
-      metadata: {
-        swimlane_id: managed.swimlaneId,
-        swimlane_name: managed.swimlaneName ?? undefined,
-        via: "default-swimlane",
-      },
-      receivedAt: new Date().toISOString(),
-    });
   }
 
   private createSwimlaneTools(swimlaneId: string): FlitterbotTool[] {
@@ -1733,16 +1702,10 @@ export class ControlSurfaceRuntime {
             };
           }
           const effectiveCwd = cwdParam;
-          const parentSwimlane = swimlaneId ? getSwimlaneById(this.blackboard, swimlaneId) : null;
           const parent = sourceSession();
-          const currentItem = parent?.queue.getCurrentItem();
-          const currentUserText = currentItem?.text
-            ? stripInjectedDatetimeBlocks(currentItem.text)
-            : undefined;
-          const contextBoundary = getLatestSwimlaneCreatedAt(
-            this.blackboard,
-            parentSwimlane?.user_id ?? undefined,
-          );
+          const currentItem = parent?.state.getSnapshot().currentItem;
+          const currentUserText = currentItem ? stripInjectedDatetimeBlocks(currentItem.text) : "";
+          const contextBoundary = getLatestSwimlaneCreatedAt(this.blackboard);
           const messagesAtInvocation =
             parent?.runtime && currentItem?.serverMessageId && currentUserText && !skipUserMessage
               ? getRecentDefaultMessages(
@@ -1760,14 +1723,7 @@ export class ControlSurfaceRuntime {
             suggestedName !== name ? `"${name}" (from "${suggestedName}")` : `"${name}"`;
           this.log(`default agent creating swimlane ${nameTrace} cwd=${effectiveCwd}`);
 
-          const userId =
-            parentSwimlane?.user_id ?? (await loadWhatsAppConfig()).defaultUser ?? undefined;
-
-          const spawn = await this.createSwimlaneWithSession({
-            name,
-            cwd: effectiveCwd,
-            userId,
-          });
+          const spawn = await this.createSwimlaneWithSession({ name, cwd: effectiveCwd });
 
           if (!spawn.ok) {
             return {
@@ -1797,7 +1753,7 @@ export class ControlSurfaceRuntime {
             );
 
             let prompt: string | undefined;
-            if (currentUserText && !skipUserMessage) {
+            if ((currentUserText || currentItem?.images?.length) && !skipUserMessage) {
               try {
                 if (messagesAtInvocation.length > 1) {
                   const relevance = await classifyContextRelevance(
@@ -1869,7 +1825,8 @@ export class ControlSurfaceRuntime {
                 id: `ws-init-${ws.id}`,
                 text: prompt,
                 source: currentItem?.source ?? "agent",
-                whatsappReply: currentItem?.whatsappReply,
+                whatsappReplyJid: currentItem?.whatsappReplyJid,
+                images: skipUserMessage ? undefined : currentItem?.images,
                 sender: "system",
                 metadata: { swimlane_id: ws.id, swimlane_name: ws.name },
                 receivedAt: new Date().toISOString(),
@@ -1984,10 +1941,12 @@ export class ControlSurfaceRuntime {
                 enqueued_by: "enqueue_message_tool",
               },
             });
+            const currentItem = sourceSession()?.state.getSnapshot().currentItem;
             orchestrator.queue.enqueue({
               id: `enq-msg-${crypto.randomUUID()}`,
               text: message,
-              whatsappReply: sourceSession()?.queue.getCurrentItem()?.whatsappReply,
+              whatsappReplyJid: currentItem?.whatsappReplyJid,
+              images: currentItem?.images,
               source: "agent",
               sender: "system",
               metadata: {
@@ -2200,20 +2159,15 @@ export class ControlSurfaceRuntime {
 
   private async sendWhatsAppCommand(command: DaemonCommand): Promise<DaemonResponse> {
     if (!this.whatsappEnabled) return { ok: false, status: "disabled" };
-    try {
-      const response = await sendDaemonCommand(command);
-      if (response.daemon) {
-        this.whatsappStatusCache = this.mapDaemonStatus(response.daemon);
-      }
-      return response;
-    } catch {
-      await this.startWhatsAppDaemon();
-      const response = await sendDaemonCommand(command);
-      if (response.daemon) {
-        this.whatsappStatusCache = this.mapDaemonStatus(response.daemon);
-      }
-      return response;
-    }
+    const response = await sendDaemonCommand(command).catch(
+      async (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT" && error.code !== "ECONNREFUSED") throw error;
+        await this.startWhatsAppDaemon();
+        return sendDaemonCommand(command);
+      },
+    );
+    if (response.daemon) this.whatsappStatusCache = this.mapDaemonStatus(response.daemon);
+    return response;
   }
 
   private getWhatsAppStatusSnapshot(): {
@@ -2385,6 +2339,7 @@ export class ControlSurfaceRuntime {
           ? payload.clientMessageId
           : undefined;
       const serverMessageId = clientMessageId ?? crypto.randomUUID();
+      const images = Array.isArray(payload.images) ? payload.images : undefined;
       let routerMeta: SwimlaneRoutingMeta = {};
       if (targetSwimlaneId) {
         const targetSession = this.swimlaneManager.get(targetSwimlaneId);
@@ -2393,27 +2348,7 @@ export class ControlSurfaceRuntime {
           routerMeta.swimlane_name = targetSession.swimlaneName ?? undefined;
         }
       } else {
-        try {
-          const { classifyMessage } = await import("./classifier/classify.ts");
-          const defaultSwimlaneId = this.swimlaneManager.getDefault()?.swimlaneId;
-          const result = await classifyMessage(
-            payload.text,
-            this.blackboard,
-            await this.resolveModelRuntime(),
-            this.config,
-            defaultSwimlaneId,
-            (await loadWhatsAppConfig()).defaultUser ?? undefined,
-          );
-          routerMeta = { router_action: result.action };
-          if (result.swimlane) {
-            routerMeta.swimlane_id = result.swimlane.id;
-            routerMeta.swimlane_name = result.swimlane.name;
-          }
-        } catch (error) {
-          this.log(
-            `router classification failed: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
+        routerMeta = await this.classifyTarget(payload.text, images);
       }
 
       try {
@@ -2423,7 +2358,7 @@ export class ControlSurfaceRuntime {
           metadata: { via: "ws", ...routerMeta },
           targetSwimlaneId,
           webClientId: serverMessageId,
-          images: Array.isArray(payload.images) ? payload.images : undefined,
+          images,
           serverMessageId,
         });
       } catch (error) {
@@ -2477,11 +2412,6 @@ function formatHookMessage(eventName: string, payload: Record<string, unknown>):
     lastAssistantText ? `Last output: "${lastAssistantText}"` : undefined,
   ].filter(Boolean);
   return lines.join("\n");
-}
-
-function metadataString(metadata: MessageMetadata | undefined, key: string): string | undefined {
-  const value = metadata?.[key];
-  return typeof value === "string" && value.trim() ? value : undefined;
 }
 
 function pickString(payload: Record<string, unknown>, keys: string[]): string | undefined {

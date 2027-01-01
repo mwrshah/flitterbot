@@ -372,12 +372,11 @@ async function routeRequest(
   }
 
   if (segments[0] === "api" && segments[1] === "user-config" && segments[2] && !segments[3]) {
-    const userId = decodeURIComponent(segments[2]);
     if (method === "GET") {
-      return handleBrowserUserConfigGetRoute(runtime, req, res, userId);
+      return handleBrowserUserConfigGetRoute(runtime, req, res);
     }
     if (method === "PUT") {
-      return handleBrowserUserConfigPutRoute(runtime, req, res, userId);
+      return handleBrowserUserConfigPutRoute(runtime, req, res);
     }
   }
 

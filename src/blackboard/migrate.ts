@@ -22,11 +22,13 @@ function version(db: DatabaseSync): number {
   return Number(db.prepare("SELECT max(version) AS v FROM schema_migrations").get()?.v ?? -1);
 }
 
+const addWhatsAppDeliveryLinks = `ALTER TABLE whatsapp_messages ADD COLUMN assistant_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL;`;
+
 export function migrateBlackboard(db: DatabaseSync): number {
   const current = version(db);
   if (current === BLACKBOARD_SCHEMA_VERSION) {
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='swimlanes' AND type='table'").get()) {
-      throw new Error("Missing swimlanes table in v27 database");
+      throw new Error("Missing swimlanes table in current database");
     }
     return current;
   }
@@ -36,11 +38,20 @@ export function migrateBlackboard(db: DatabaseSync): number {
       `Stop Flitterbot and managed sessions, back up the database and transcripts, then run the offline cutover in ${guide}.`,
     );
   }
-  if (current !== 0)
-    throw new Error(`Unsupported schema ${current}; expected local v26 or v27. See ${guide}.`);
+  if (current !== 0 && current !== 27)
+    throw new Error(`Unsupported schema ${current}; expected local v26–v28. See ${guide}.`);
   db.exec("BEGIN IMMEDIATE");
   try {
+    if (version(db) === 27) db.exec(addWhatsAppDeliveryLinks);
     db.exec(BLACKBOARD_SCHEMA_SQL);
+    if (
+      current === 27 &&
+      db
+        .prepare(`SELECT 1 FROM swimlanes WHERE type='orchestrator' AND status!='closed'
+      GROUP BY pinned, sort_order HAVING count(*) > 1`)
+        .get()
+    )
+      seedSwimlaneOrder(db);
     db.prepare("INSERT OR IGNORE INTO schema_migrations(version) VALUES (?)").run(
       BLACKBOARD_SCHEMA_VERSION,
     );
@@ -150,6 +161,7 @@ function rebuild(db: DatabaseSync, paths: ReadonlyMap<string, string>) {
     ALTER TABLE sessions RENAME TO sessions_v26;
     ALTER TABLE messages RENAME TO messages_v26;
     ALTER TABLE message_id_map RENAME TO message_id_map_v26;
+    ${addWhatsAppDeliveryLinks}
     ${BLACKBOARD_SCHEMA_SQL}
     INSERT INTO swimlanes (
       id, name, type, status, user_id, pinned, created_at, closed_at, close_reason,
@@ -179,14 +191,7 @@ function rebuild(db: DatabaseSync, paths: ReadonlyMap<string, string>) {
     SELECT x.server_id,x.agent_id,coalesce(x.pi_session_id,m.swimlane_id),x.created_at
     FROM message_id_map_v26 x JOIN messages m ON m.id=x.server_id;
   `);
-  const primary = db
-    .prepare(
-      "SELECT pi_session_id FROM pi_sessions WHERE stream_id IS NULL AND role='default' ORDER BY started_at DESC LIMIT 2",
-    )
-    .all();
-  if (primary.length > 1)
-    throw new Error(`Verify the primary default owner before migration. See ${guide}.`);
-  seedSwimlaneOrder(db, primary.length ? String(primary[0]?.pi_session_id) : null);
+  seedSwimlaneOrder(db);
   if (db.prepare("SELECT count(*) AS n FROM swimlanes").get()?.n !== paths.size)
     throw new Error("Unverified session file");
   for (const [source, target] of Object.entries({
@@ -207,7 +212,7 @@ function rebuild(db: DatabaseSync, paths: ReadonlyMap<string, string>) {
   db.exec(`DROP TABLE message_id_map_v26; DROP TABLE messages_v26; DROP TABLE sessions_v26;
     DROP TABLE pi_sessions; DROP TABLE streams;
     ${BLACKBOARD_SCHEMA_SQL}
-    INSERT INTO schema_migrations(version) VALUES (27);`);
+    INSERT INTO schema_migrations(version) VALUES (${BLACKBOARD_SCHEMA_VERSION});`);
   checkDatabase(db);
 }
 
@@ -247,7 +252,7 @@ export function cutoverBlackboard(
     }
     throw error;
   } finally {
-    if (staged && version(db) === 27) files?.finalize();
+    if (staged && version(db) === BLACKBOARD_SCHEMA_VERSION) files?.finalize();
   }
 }
 

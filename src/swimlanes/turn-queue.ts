@@ -8,7 +8,7 @@ export type QueueItem = {
   sender?: "user" | "system";
   text: string;
   metadata?: MessageMetadata;
-  whatsappReply?: { targetUserId?: string; remoteJid?: string };
+  whatsappReplyJid?: string;
   receivedAt: string;
   webClientId?: string;
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
@@ -33,16 +33,12 @@ export function isCoalescableUserInput(item: QueueItem): boolean {
   return item.source === "web" || item.source === "whatsapp";
 }
 
-function hasSameReplyTarget(a: QueueItem, b: QueueItem): boolean {
-  if (!a.whatsappReply || !b.whatsappReply) return a.whatsappReply === b.whatsappReply;
-  return (
-    a.whatsappReply.targetUserId === b.whatsappReply.targetUserId &&
-    a.whatsappReply.remoteJid === b.whatsappReply.remoteJid
-  );
-}
-
 function canCoalesce(a: QueueItem, b: QueueItem): boolean {
-  return isCoalescableUserInput(a) && isCoalescableUserInput(b) && hasSameReplyTarget(a, b);
+  return (
+    isCoalescableUserInput(a) &&
+    isCoalescableUserInput(b) &&
+    a.whatsappReplyJid === b.whatsappReplyJid
+  );
 }
 
 export function coalesceUserItems(items: QueueItem[]): QueueItem {
@@ -58,7 +54,7 @@ export function coalesceUserItems(items: QueueItem[]): QueueItem {
   return {
     id: `coalesced:${first.id}+${items.length - 1}`,
     source: first.source,
-    whatsappReply: first.whatsappReply,
+    whatsappReplyJid: first.whatsappReplyJid,
     sender: "user",
     text: items.map((item) => item.text).join("\n"),
     metadata,
@@ -133,9 +129,13 @@ export class TurnQueue {
     this.version = options.initialVersion ?? 0;
   }
 
+  get acceptingMessages(): boolean {
+    return !this.stopped && this.admissionFreezeDepth === 0;
+  }
+
   assertAccepting(): void {
-    if (this.stopped) throw new Error("turn queue is stopped");
-    if (this.admissionFreezeDepth > 0) throw new Error("turn queue admission is frozen");
+    if (!this.acceptingMessages)
+      throw new Error(this.stopped ? "turn queue is stopped" : "turn queue admission is frozen");
   }
 
   enqueue(item: QueueItem): void {
@@ -162,10 +162,6 @@ export class TurnQueue {
 
   isStopped(): boolean {
     return this.stopped;
-  }
-
-  getCurrentItem(): QueueItem | undefined {
-    return this.currentItem;
   }
 
   getSnapshot(): TurnQueueSnapshot {
@@ -233,7 +229,7 @@ export class TurnQueue {
     const firstIndex = this.entries.findIndex(({ state }) => state === "open");
     if (firstIndex === -1) return;
     const first = this.entries[firstIndex]!.item;
-    if (!this.currentItem || !hasSameReplyTarget(this.currentItem, first)) return;
+    if (!this.currentItem || this.currentItem.whatsappReplyJid !== first.whatsappReplyJid) return;
     const leased: QueueEntry[] = [this.entries[firstIndex]!];
     if (first.source === "hook") {
       for (let index = firstIndex + 1; index < this.entries.length; index++) {

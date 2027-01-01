@@ -86,7 +86,7 @@ export function selectCompletedAssistantMessage(
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (message?.role !== "assistant") continue;
-    return message.stopReason !== "error" && message.stopReason !== "aborted" ? pending : null;
+    return message.stopReason === "stop" || message.stopReason === "length" ? pending : null;
   }
   return null;
 }

@@ -741,22 +741,17 @@ async function promptWhatsappPhone(promptText) {
 
 async function bootstrapWhatsappConfig() {
   if (DRY_RUN) { info('(dry-run) Would synchronize WhatsApp configuration'); return; }
+  await (await configurationModule()).migrateWhatsAppConfig();
   const storedBefore = await readInstalledConfiguration('whatsapp-config');
   const before = storedBefore ?? {};
 
   const after = { ...before };
-  delete after.recipientJid;
-  delete after.allowedJids;
+  after.allowedJids ??= [];
   if (after.pairingPhoneNumber === undefined) {
     const entered = await promptWhatsappPhone(
       "WhatsApp phone number for pairing (digits with country code, blank to skip for now): ",
     );
     if (entered) after.pairingPhoneNumber = entered;
-  }
-  if (!after.users || typeof after.users !== "object" || Array.isArray(after.users)) after.users = {};
-  if (typeof after.defaultUser !== "string" || !after.defaultUser.trim()) {
-    const [firstUser] = Object.keys(after.users);
-    if (firstUser) after.defaultUser = firstUser;
   }
   if (after.typingDelayMs === undefined) after.typingDelayMs = 800;
 

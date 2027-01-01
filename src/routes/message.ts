@@ -1,14 +1,9 @@
 import type http from "node:http";
-import { getDefaultSwimlane } from "../blackboard/swimlanes.ts";
-import { classifyMessage } from "../classifier/classify.ts";
-import type {
-  MessageMetadata,
-  MessageRequest,
-  MessageResponse,
-  MessageSource,
-  SwimlaneRoutingMeta,
-} from "../contracts/index.ts";
+import { resolveWhatsAppReply } from "../blackboard/query-whatsapp.ts";
+import { admitWhatsAppMessage } from "../blackboard/write-whatsapp.ts";
+import type { MessageRequest } from "../contracts/index.ts";
 import type { ControlSurfaceRuntime } from "../runtime.ts";
+import { isAuthorizedWhatsAppJid } from "../whatsapp/config.ts";
 import { loadWhatsAppConfig } from "../whatsapp/load-config.ts";
 import { readJsonBody, requireBearer, sendJson } from "./_shared.ts";
 
@@ -20,117 +15,84 @@ export async function handleMessageRoute(
   if (!requireBearer(req, runtime.config.controlSurfaceToken)) {
     return sendJson(res, 401, { ok: false, error: "unauthorized" });
   }
-
   const body = await readJsonBody<MessageRequest>(req);
-  if (!body.text || typeof body.text !== "string") {
-    return sendJson(res, 400, { ok: false, error: "text is required" });
+  const images = Array.isArray(body.images) && body.images.length ? body.images : undefined;
+  if (
+    images?.some(
+      (image) =>
+        typeof image?.data !== "string" ||
+        !image.data ||
+        typeof image.mimeType !== "string" ||
+        !image.mimeType.startsWith("image/"),
+    )
+  ) {
+    return sendJson(res, 400, { ok: false, error: "Invalid image attachment" });
   }
-
-  const source = normalizeSource(body.source);
-  const formatted = formatInboundMessage(body.text, source, body.metadata);
-
-  let swimlaneMeta: SwimlaneRoutingMeta = {};
-  if (!body.targetSwimlaneId) {
-    try {
-      const classification = await routeMessage(runtime, body.text, source, body.metadata);
-      if (classification) swimlaneMeta = classification.metadata;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      runtime.log(`router: failed — ${message}`);
-      return sendJson(res, 500, { ok: false, error: message });
-    }
+  const text = body.text ?? "";
+  if (typeof text !== "string" || (!text.trim() && !images)) {
+    return sendJson(res, 400, { ok: false, error: "text or image is required" });
   }
-
-  runtime.enqueue({
-    text: formatted,
-    source,
-    metadata: { ...body.metadata, ...swimlaneMeta },
-    targetSwimlaneId: body.targetSwimlaneId,
-    images: Array.isArray(body.images) ? body.images : undefined,
-  });
-
-  const response: MessageResponse = { ok: true };
-  return sendJson(res, 200, response);
-}
-
-async function routeMessage(
-  runtime: ControlSurfaceRuntime,
-  rawText: string,
-  source: MessageSource,
-  metadata?: MessageMetadata,
-): Promise<{ metadata: SwimlaneRoutingMeta } | null> {
-  let ownerUser: string | undefined;
-  let fallback: SwimlaneRoutingMeta = { router_action: "default" };
-  let defaultSwimlaneId = runtime.swimlaneManager.getDefault()?.swimlaneId;
-
-  if (source === "whatsapp") {
-    const whatsappUserId =
-      typeof metadata?.whatsapp_user_id === "string" ? metadata.whatsapp_user_id.trim() : "";
-    if (!whatsappUserId) {
-      throw new Error("WhatsApp message accepted without whatsapp_user_id metadata");
-    }
-
-    const whatsappConfig = await loadWhatsAppConfig();
-    ownerUser = whatsappUserId;
-
-    if (whatsappConfig.defaultUser !== whatsappUserId) {
-      const userDefaultSwimlane = getDefaultSwimlane(runtime.blackboard, whatsappUserId);
-      if (!userDefaultSwimlane) {
-        throw new Error(`Missing open default swimlane for WhatsApp user: ${whatsappUserId}`);
-      }
-      fallback = {
-        router_action: "matched",
-        swimlane_id: userDefaultSwimlane.id,
-        swimlane_name: userDefaultSwimlane.name,
-      };
-      defaultSwimlaneId = userDefaultSwimlane.id;
-    }
-  }
-
   try {
-    const result = await classifyMessage(
-      rawText,
-      runtime.blackboard,
-      await runtime.resolveModelRuntime(),
-      runtime.config,
-      defaultSwimlaneId,
-      ownerUser,
-    );
-    if (result.swimlane) {
-      runtime.log(
-        `router: matched swimlane "${result.swimlane.name}" (${result.swimlane.id.slice(0, 8)})`,
-      );
-      return {
-        metadata: {
-          router_action: "matched",
-          swimlane_id: result.swimlane.id,
-          swimlane_name: result.swimlane.name,
-        },
-      };
+    if (body.source === "whatsapp") {
+      const { remote_jid, wa_message_id, quoted_wa_message_id } = body.metadata ?? {};
+      if (
+        body.targetSwimlaneId ||
+        typeof remote_jid !== "string" ||
+        !remote_jid ||
+        typeof wa_message_id !== "string" ||
+        !wa_message_id.trim()
+      ) {
+        return sendJson(res, 400, { ok: false, error: "Invalid WhatsApp envelope" });
+      }
+      if (!isAuthorizedWhatsAppJid(await loadWhatsAppConfig(), remote_jid))
+        return sendJson(res, 403, { ok: false, error: "Unauthorized WhatsApp chat" });
+      const db = runtime.blackboard;
+      const reply =
+        typeof quoted_wa_message_id === "string" && quoted_wa_message_id.trim()
+          ? resolveWhatsAppReply(db, remote_jid, quoted_wa_message_id)
+          : undefined;
+      const exact = runtime.availableSwimlane(reply?.swimlane_id);
+      const targetId =
+        exact?.id ??
+        (
+          await runtime.classifyTarget(
+            text,
+            images,
+            body.metadata?.is_reply === true || Boolean(quoted_wa_message_id),
+          )
+        ).swimlane_id;
+      admitWhatsAppMessage(db, remote_jid, wa_message_id, text, () => {
+        const target =
+          runtime.availableSwimlane(targetId) ??
+          runtime.availableSwimlane(runtime.swimlaneManager.getDefault()?.swimlaneId);
+        if (!target) throw new Error("No available swimlane");
+        runtime.enqueue({
+          source: "whatsapp",
+          text,
+          images,
+          targetSwimlaneId: target.id,
+          metadata: {
+            remote_jid,
+            wa_message_id,
+            router_action: target.type === "default" ? "default" : "matched",
+            reply_to_message_id: exact && target.id === exact.id ? reply?.message_id : undefined,
+          },
+        });
+      });
+    } else {
+      const route = body.targetSwimlaneId ? {} : await runtime.classifyTarget(text, images);
+      runtime.enqueue({
+        source: "web",
+        text,
+        targetSwimlaneId: body.targetSwimlaneId,
+        metadata: { ...body.metadata, ...route },
+        images,
+      });
     }
-    runtime.log("router: no swimlane match, routing to fallback");
-    return { metadata: fallback };
+    return sendJson(res, 200, { ok: true });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    console.error("[router] classification failed:", msg);
-    runtime.log(`router: classification failed — ${msg}`);
-    return { metadata: fallback };
+    const message = error instanceof Error ? error.message : String(error);
+    runtime.log(`router: failed — ${message}`);
+    return sendJson(res, 500, { ok: false, error: message });
   }
-}
-
-function normalizeSource(source?: string): MessageSource {
-  switch (source) {
-    case "whatsapp":
-      return source;
-    default:
-      return "web";
-  }
-}
-
-function formatInboundMessage(
-  text: string,
-  _source: MessageSource,
-  _metadata?: MessageMetadata,
-): string {
-  return text;
 }

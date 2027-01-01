@@ -22,7 +22,6 @@ export interface SendWhatsAppRequest {
   text: string;
   contextRef?: string;
   remoteJid?: string;
-  targetUserId?: string;
 }
 
 export interface SendWhatsAppResult {
@@ -44,13 +43,18 @@ export interface PendingActionRequest {
 export type DaemonCommand =
   | { command: "status" }
   | { command: "shutdown" }
+  | ({
+      command: "send";
+      pendingAction?: PendingActionRequest;
+      assistantMessageId?: never;
+    } & SendWhatsAppRequest)
   | {
       command: "send";
       text: string;
-      contextRef?: string;
-      remoteJid?: string;
-      targetUserId?: string;
-      pendingAction?: PendingActionRequest;
+      remoteJid: string;
+      assistantMessageId: string;
+      contextRef?: never;
+      pendingAction?: never;
     };
 
 export interface DaemonResponse {

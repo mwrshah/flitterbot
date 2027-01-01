@@ -209,11 +209,11 @@ export function createFlitterbotApiClient(getSettings: () => ControlSurfaceSetti
         method: "DELETE",
       }),
 
-    getUserConfig: (userId: string) =>
-      request<{ config: Record<string, string> }>(`/api/user-config/${userId}`),
+    getUserConfig: () =>
+      request<{ config: Record<string, string> }>("/api/user-config/default_user"),
 
-    setUserConfig: (userId: string, config: Record<string, string>) =>
-      request<{ ok: boolean }>(`/api/user-config/${userId}`, {
+    setUserConfig: (config: Record<string, string>) =>
+      request<{ ok: boolean }>("/api/user-config/default_user", {
         method: "PUT",
         body: JSON.stringify({ config }),
       }),

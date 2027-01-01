@@ -1,5 +1,10 @@
 import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
-import type { SwimlaneRow, SwimlaneStatus, SwimlaneType } from "../contracts/index.ts";
+import {
+  DEFAULT_USER_ID,
+  type SwimlaneRow,
+  type SwimlaneStatus,
+  type SwimlaneType,
+} from "../contracts/index.ts";
 import type { BlackboardDatabase } from "./db.ts";
 import { reassignDefaultSessions } from "./query-sessions.ts";
 
@@ -14,9 +19,7 @@ export type InsertSwimlaneInput = {
   name: string;
   type: SwimlaneType;
   status?: SwimlaneStatus;
-  userId?: string | null;
   pinned?: boolean;
-  fixedOrder?: boolean;
   createdAt: string;
   closedAt?: string | null;
   closeReason?: string | null;
@@ -38,7 +41,7 @@ export type InsertSwimlaneInput = {
 
 export type UpsertSwimlaneRuntimeInput = Omit<
   InsertSwimlaneInput,
-  "name" | "type" | "userId" | "pinned" | "fixedOrder" | "repoPath" | "worktreePath" | "baseBranch"
+  "name" | "type" | "pinned" | "repoPath" | "worktreePath" | "baseBranch"
 >;
 
 function transact<T>(db: BlackboardDatabase, operation: () => T): T {
@@ -60,40 +63,32 @@ function requireSwimlane(db: BlackboardDatabase, id: string): SwimlaneRow {
 }
 
 const GROUP_ORDER = "sort_order IS NULL, sort_order COLLATE BINARY, created_at DESC, id";
-const LIST_ORDER = `(type = 'default' AND sort_order IS NULL) DESC, pinned DESC, user_id, ${GROUP_ORDER}`;
-const SAME_GROUP = "user_id IS ? AND pinned = ? AND status != 'closed'";
+const LIST_ORDER = `(type = 'default') DESC, pinned DESC, ${GROUP_ORDER}`;
+const SAME_GROUP = "type = 'orchestrator' AND pinned = ? AND status != 'closed'";
+const GROUP_ROWS = `SELECT * FROM swimlanes WHERE ${SAME_GROUP} ORDER BY ${GROUP_ORDER}`;
+const OPEN_DEFAULT = "type = 'default' AND status != 'closed'";
 
-const GROUP_ROWS = `SELECT * FROM swimlanes WHERE ${SAME_GROUP}
-  AND (type != 'default' OR sort_order IS NOT NULL) ORDER BY ${GROUP_ORDER}`;
-const OPEN_DEFAULT =
-  "type = 'default' AND status != 'closed' AND coalesce(user_id, '') = coalesce(?, '')";
-
-function topRank(db: BlackboardDatabase, userId: string | null, pinned: boolean): string {
+function topRank(db: BlackboardDatabase, pinned: boolean): string {
   const first = db.get<{ sort_order: string }>(
     `SELECT sort_order FROM swimlanes WHERE ${SAME_GROUP} AND sort_order IS NOT NULL
      ORDER BY sort_order COLLATE BINARY LIMIT 1`,
-    userId,
     Number(pinned),
   );
   return generateKeyBetween(null, first?.sort_order);
 }
 
-export function seedSwimlaneOrder(
-  db: Pick<BlackboardDatabase, "prepare">,
-  primaryDefaultId?: string | null,
-): void {
+export function seedSwimlaneOrder(db: Pick<BlackboardDatabase, "prepare">): void {
   const rows = db
     .prepare(
-      `SELECT id, user_id, pinned FROM swimlanes
-     WHERE status != 'closed' AND (type != 'default' OR (? IS NOT NULL AND id != ?))
-     ORDER BY user_id, pinned, created_at DESC, id`,
+      `SELECT id, pinned FROM swimlanes WHERE status != 'closed' AND type = 'orchestrator'
+     ORDER BY pinned, ${GROUP_ORDER}`,
     )
-    .all(primaryDefaultId ?? null, primaryDefaultId ?? null);
+    .all();
   const update = db.prepare("UPDATE swimlanes SET sort_order = ? WHERE id = ?");
   let rank: string | null = null;
   for (const [index, row] of rows.entries()) {
     const previous = rows[index - 1];
-    if (!previous || previous.user_id !== row.user_id || previous.pinned !== row.pinned) {
+    if (!previous || previous.pinned !== row.pinned) {
       rank = null;
     }
     rank = generateKeyBetween(rank, null);
@@ -121,32 +116,14 @@ export function listSwimlanes(db: BlackboardDatabase): SwimlaneRow[] {
   );
 }
 
-export function listOpenSwimlanes(db: BlackboardDatabase, userId?: string | null): SwimlaneRow[] {
-  if (userId !== undefined) {
-    return db.all<SwimlaneRow>(
-      `SELECT * FROM swimlanes WHERE status != 'closed' AND user_id IS ?
-       ORDER BY ${LIST_ORDER}`,
-      userId,
-    );
-  }
+export function listOpenSwimlanes(db: BlackboardDatabase): SwimlaneRow[] {
   return db.all<SwimlaneRow>(
     `SELECT * FROM swimlanes WHERE status != 'closed'
      ORDER BY ${LIST_ORDER}`,
   );
 }
 
-export function listOpenOrchestratorSwimlanes(
-  db: BlackboardDatabase,
-  userId?: string | null,
-): SwimlaneRow[] {
-  if (userId !== undefined) {
-    return db.all<SwimlaneRow>(
-      `SELECT * FROM swimlanes
-       WHERE status != 'closed' AND type = 'orchestrator' AND user_id IS ?
-       ORDER BY ${LIST_ORDER}`,
-      userId,
-    );
-  }
+export function listOpenOrchestratorSwimlanes(db: BlackboardDatabase): SwimlaneRow[] {
   return db.all<SwimlaneRow>(
     `SELECT * FROM swimlanes WHERE status != 'closed' AND type = 'orchestrator'
      ORDER BY ${LIST_ORDER}`,
@@ -166,50 +143,10 @@ export function listRecentlyClosedSwimlanes(
   );
 }
 
-export function getDefaultSwimlane(
-  db: BlackboardDatabase,
-  userId?: string | null,
-): SwimlaneRow | null {
-  if (userId !== undefined) {
-    return db.get<SwimlaneRow>(`SELECT * FROM swimlanes WHERE ${OPEN_DEFAULT}`, userId) ?? null;
-  }
-  return (
-    db.get<SwimlaneRow>(
-      `SELECT * FROM swimlanes WHERE type = 'default' AND status != 'closed'
-       ORDER BY sort_order IS NULL DESC, created_at DESC, id DESC LIMIT 1`,
-    ) ?? null
-  );
-}
-
-export function getLatestDefaultSwimlane(
-  db: BlackboardDatabase,
-  userId: string | null,
-): SwimlaneRow | null {
-  return (
-    db.get<SwimlaneRow>(
-      `SELECT * FROM swimlanes WHERE type = 'default' AND coalesce(user_id, '') = coalesce(?, '')
-       ORDER BY status = 'closed', created_at DESC, id DESC LIMIT 1`,
-      userId,
-    ) ?? null
-  );
-}
-
-export function getLatestSwimlaneCreatedAt(
-  db: BlackboardDatabase,
-  userId?: string | null,
-): string | undefined {
-  const row =
-    userId === undefined
-      ? db.get<{ created_at: string }>(
-          "SELECT datetime(created_at) AS created_at FROM swimlanes WHERE type = 'orchestrator' ORDER BY created_at DESC, id DESC LIMIT 1",
-        )
-      : db.get<{ created_at: string }>(
-          `SELECT datetime(created_at) AS created_at FROM swimlanes
-           WHERE type = 'orchestrator' AND user_id IS ?
-           ORDER BY created_at DESC, id DESC LIMIT 1`,
-          userId,
-        );
-  return row?.created_at;
+export function getLatestSwimlaneCreatedAt(db: BlackboardDatabase): string | undefined {
+  return db.get<{ created_at: string }>(
+    "SELECT datetime(created_at) AS created_at FROM swimlanes WHERE type = 'orchestrator' ORDER BY created_at DESC, id DESC LIMIT 1",
+  )?.created_at;
 }
 
 export function nextSwimlaneName(name: string): string {
@@ -243,11 +180,9 @@ function insertRow(db: BlackboardDatabase, input: InsertSwimlaneInput): Swimlane
     availableName(db, input.name),
     input.type,
     status,
-    input.userId ?? null,
+    DEFAULT_USER_ID,
     input.pinned ? 1 : 0,
-    input.fixedOrder || status === "closed"
-      ? null
-      : topRank(db, input.userId ?? null, Boolean(input.pinned)),
+    input.type === "default" || status === "closed" ? null : topRank(db, Boolean(input.pinned)),
     input.createdAt,
     input.closedAt ?? null,
     input.closeReason ?? null,
@@ -459,9 +394,7 @@ export function reopenSwimlaneRows(
       `UPDATE swimlanes SET status = 'waiting_for_user', closed_at = NULL, close_reason = NULL, sort_order = ?,
        last_event_at = MAX(last_event_at, ?) WHERE id = ?`,
     ).run(
-      previous.status === "closed"
-        ? topRank(db, previous.user_id, Boolean(previous.pinned))
-        : previous.sort_order,
+      previous.status === "closed" ? topRank(db, Boolean(previous.pinned)) : previous.sort_order,
       reopenedAt,
       id,
     );
@@ -477,10 +410,10 @@ export function setSwimlanePinned(
   return transact(db, () => {
     const previous = requireSwimlane(db, id);
     if (Boolean(previous.pinned) === pinned) return previous;
-    if (previous.type === "default" && previous.sort_order === null) {
+    if (previous.type === "default") {
       throw new SwimlaneOrderConflict("A fixed default cannot be pinned");
     }
-    const rank = previous.status === "closed" ? null : topRank(db, previous.user_id, pinned);
+    const rank = previous.status === "closed" ? null : topRank(db, pinned);
     db.prepare("UPDATE swimlanes SET pinned = ?, sort_order = ? WHERE id = ?").run(
       Number(pinned),
       rank,
@@ -499,7 +432,7 @@ export function moveSwimlane(
     const source = requireSwimlane(db, id);
     if (source.status === "closed")
       throw new SwimlaneOrderConflict("Closed swimlanes cannot be moved");
-    const rows = db.all<SwimlaneRow>(GROUP_ROWS, source.user_id, Number(source.pinned));
+    const rows = db.all<SwimlaneRow>(GROUP_ROWS, Number(source.pinned));
     const from = rows.findIndex((row) => row.id === id);
     if (from < 0) throw new SwimlaneOrderConflict(`Swimlane ${id} is not sortable`);
     rows.splice(from, 1);
@@ -532,21 +465,18 @@ function compactRows(db: BlackboardDatabase, rows: SwimlaneRow[]): void {
 
 export function replaceDefaultSwimlane(
   db: BlackboardDatabase,
-  input: InsertSwimlaneInput & { type: "default"; userId: string | null },
+  input: InsertSwimlaneInput & { type: "default" },
   end: { closedAt: string; closeReason: string },
 ): { swimlane: SwimlaneRow; previous: SwimlaneRow[] } {
   return transact(db, () => {
     if (input.status === "closed") throw new Error("Replacement default must be open");
-    const previous = db.all<SwimlaneRow>(
-      `SELECT * FROM swimlanes WHERE ${OPEN_DEFAULT}`,
-      input.userId,
-    );
+    const previous = db.all<SwimlaneRow>(`SELECT * FROM swimlanes WHERE ${OPEN_DEFAULT}`);
     db.prepare(
       `UPDATE swimlanes SET status = 'closed', closed_at = ?, close_reason = ?, sort_order = NULL,
        runtime_instance_id = NULL, pid = NULL, last_event_at = MAX(last_event_at, ?)
        WHERE ${OPEN_DEFAULT}`,
-    ).run(end.closedAt, end.closeReason, end.closedAt, input.userId);
-    const swimlane = insertRow(db, { ...input, fixedOrder: true });
+    ).run(end.closedAt, end.closeReason, end.closedAt);
+    const swimlane = insertRow(db, input);
     for (const row of previous) reassignDefaultSessions(db, row.id, swimlane.id);
     return { swimlane, previous };
   });

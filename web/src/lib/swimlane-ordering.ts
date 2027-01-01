@@ -2,14 +2,12 @@ import type { SwimlaneSummary } from "./types";
 
 export type SwimlaneMove = { swimlaneId: string; beforeId: string | null; offset: number };
 
-type Lane = Pick<SwimlaneSummary, "id" | "userId" | "pinned">;
+type Lane = Pick<SwimlaneSummary, "id" | "pinned">;
 
 export function swimlaneSiblings(lanes: readonly Lane[], id: string) {
   const source = lanes.find((lane) => lane.id === id);
   if (!source) return [];
-  return lanes
-    .filter((lane) => lane.userId === source.userId && lane.pinned === source.pinned)
-    .map((lane) => lane.id);
+  return lanes.filter((lane) => lane.pinned === source.pinned).map((lane) => lane.id);
 }
 
 export function swimlaneGap(ids: readonly string[], source: string) {
