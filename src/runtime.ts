@@ -41,7 +41,7 @@ import { migrateWhatsAppConfig, updateConfiguration } from "./config/documents.t
 import { loadConfig } from "./config/load-config.ts";
 import { resolveModelEntry, resolveModelEntryId } from "./config/models.ts";
 import type { FlitterbotConfig } from "./config/schema.ts";
-import { DEFAULT_USER_ID } from "./contracts/blackboard.ts";
+import { DEFAULT_SWIMLANE_NAME, DEFAULT_USER_ID } from "./contracts/blackboard.ts";
 import type {
   ClaudeHookPayload,
   ControlSurfaceWebSocketClientEvent,
@@ -831,7 +831,7 @@ export class ControlSurfaceRuntime {
             : undefined;
         return {
           id: row.id,
-          name: row.name,
+          name: row.type === "default" ? DEFAULT_SWIMLANE_NAME : row.name,
           type: row.type,
           status: row.status,
           sessionFile: row.session_file,

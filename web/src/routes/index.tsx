@@ -12,6 +12,6 @@ export const Route = createFileRoute("/")({
     if (id) {
       throw redirect({ to: "/$id", params: { id } });
     }
-    throw redirect({ to: "/inbox" });
+    throw redirect({ to: "/surface" });
   },
 });

@@ -78,6 +78,7 @@ import type {
   UserMessageIndexEntry,
 } from "@/lib/types";
 import { setSwimlaneCwd } from "@/server/swimlanes";
+import { DEFAULT_SWIMLANE_NAME } from "../../../src/contracts/blackboard.ts";
 import { SwimlaneMessageList, type SwimlaneMessageListHandle } from "./swimlane-message-list";
 
 const CHAT_LAYOUT_KEY = "panel:chat-layout";
@@ -877,7 +878,7 @@ export function ChatPanel({
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 @container">
           <h1 className="min-w-0 truncate text-sm font-semibold text-text">
-            {swimlane?.name ?? "flitterbot"}
+            {swimlane?.name ?? DEFAULT_SWIMLANE_NAME}
           </h1>
           {worktree?.cwd && cwdAbsolute && (
             <>

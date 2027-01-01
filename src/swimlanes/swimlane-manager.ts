@@ -17,7 +17,12 @@ import {
   upsertSwimlaneRuntime,
 } from "../blackboard/swimlanes.ts";
 import { type FlitterbotConfig, isThinkingLevel } from "../config/schema.ts";
-import type { ApiError, SwimlaneRow, SwimlaneType } from "../contracts/blackboard.ts";
+import {
+  type ApiError,
+  DEFAULT_SWIMLANE_NAME,
+  type SwimlaneRow,
+  type SwimlaneType,
+} from "../contracts/blackboard.ts";
 import type { ChatTimelineMessage } from "../contracts/timeline.ts";
 import { InterruptRetryGuard } from "../interrupt-retry-guard.ts";
 import type { WebSocketHub } from "../ws/hub.ts";
@@ -560,7 +565,11 @@ export class SwimlaneManager {
   private readonly creatingNames = new Set<string>();
 
   createDefault(customTools: CreateInput["customTools"]) {
-    return this.spawn("default", { name: "flitterbot", cwd: this.config.projectsDir, customTools });
+    return this.spawn("default", {
+      name: DEFAULT_SWIMLANE_NAME,
+      cwd: this.config.projectsDir,
+      customTools,
+    });
   }
 
   create(input: CreateInput) {

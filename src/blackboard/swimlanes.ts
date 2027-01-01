@@ -249,6 +249,9 @@ export function setSwimlaneName(
   name: string,
 ): SwimlaneRow | null {
   return transact(db, () => {
+    if (getSwimlaneById(db, id)?.type === "default") {
+      throw new Error("The default swimlane cannot be renamed");
+    }
     db.prepare("UPDATE swimlanes SET name = ? WHERE id = ?").run(availableName(db, name, id), id);
     return getSwimlaneById(db, id);
   });

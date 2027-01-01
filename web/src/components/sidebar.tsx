@@ -1,6 +1,6 @@
 import { Button as ButtonPrimitive } from "@base-ui/react/button";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getRouteApi, Link, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
+import { getRouteApi, Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
 import { PinIcon, PinOffIcon, PlusIcon } from "lucide-react";
 import {
@@ -10,6 +10,7 @@ import {
   type ReactElement,
   type ReactNode,
   useCallback,
+  useContext,
   useDeferredValue,
   useEffect,
   useEffectEvent,
@@ -31,7 +32,7 @@ import {
 } from "@/components/ui/context-menu";
 import { useModifierLabel } from "@/hooks/platform";
 import { useCreateSwimlane } from "@/hooks/use-create-swimlane";
-import { useLastSwimlanePath } from "@/hooks/use-last-swimlane-path";
+import { LastSwimlanePath, useCurrentSwimlaneId } from "@/hooks/use-last-swimlane-path";
 import { useReopenSwimlane } from "@/hooks/use-reopen-swimlane";
 import { useSwimlaneDrag } from "@/hooks/use-swimlane-drag";
 import { useWhyDidYouRender } from "@/hooks/use-why-did-you-render";
@@ -72,20 +73,14 @@ function NavItem({
   shortcutHint?: string;
 }) {
   useWhyDidYouRender?.("NavItem", { to, label, icon, shortcutHint });
-  const pathname = useRouterState({
-    select: (state) => state.location.pathname,
-  });
-  const active = pathname === to;
 
   return (
     <Link
       to={to}
-      className={cn(
-        "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors",
-        active
-          ? "bg-background-selected text-text"
-          : "text-text-muted hover:bg-background-hover hover:text-text",
-      )}
+      activeOptions={{ exact: true }}
+      className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors"
+      activeProps={{ className: "bg-background-selected text-text" }}
+      inactiveProps={{ className: "text-text-muted hover:bg-background-hover hover:text-text" }}
     >
       <span className="shrink-0 size-4 flex items-center justify-center">{icon}</span>
       <span className="truncate">{label}</span>
@@ -283,7 +278,9 @@ const SwimlaneRow = memo(function SwimlaneRow({
     onTogglePinned: row.primary
       ? undefined
       : () => pinSwimlane({ swimlaneId: swimlane.id, pinned: !pinned }),
-    onRename: (name: string) => renameSwimlane({ swimlaneId: swimlane.id, name }),
+    onRename: row.primary
+      ? undefined
+      : (name: string) => renameSwimlane({ swimlaneId: swimlane.id, name }),
     onReopen,
     reopenLabel: recoveryKind === "dead" ? ("Recover" as const) : ("Reopen" as const),
   };
@@ -562,9 +559,7 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
   const swimlaneListRef = useRef<HTMLDivElement>(null);
   const liveRegionRef = useRef<HTMLSpanElement>(null);
   const pickerCursorRef = useRef<PickerCursor>({ selectedElement: null });
-  const currentSwimlaneId = useRouterState({
-    select: (state) => state.matches.find((match) => match.routeId === "/$id")?.params.id,
-  });
+  const currentSwimlaneId = useCurrentSwimlaneId();
   const setPickerSelection = useCallback(
     (candidates: readonly SidebarSwimlaneRow[] = [], index = -1, deferDomUpdate = false) => {
       const cursor = pickerCursorRef.current;
@@ -1030,7 +1025,7 @@ function SidebarSwimlanes({ modifierLabel }: { modifierLabel: string }) {
 
 export const Sidebar = memo(function Sidebar() {
   const modifierLabel = useModifierLabel();
-  const lastSwimlanePath = useLastSwimlanePath();
+  const lastSwimlanePath = useContext(LastSwimlanePath);
   useWhyDidYouRender?.("Sidebar", {});
   const surfaceShortcutHint = useShortcutBindingLabel("nav.surface", {
     altLabel: modifierLabel,
@@ -1046,7 +1041,7 @@ export const Sidebar = memo(function Sidebar() {
     >
       <nav className="shrink-0 p-3 space-y-0.5">
         <NavItem
-          to="/inbox"
+          to="/surface"
           label="Surface"
           icon={icons.surface}
           shortcutHint={surfaceShortcutHint}

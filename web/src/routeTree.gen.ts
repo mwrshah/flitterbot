@@ -13,8 +13,8 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as IdRouteImport } from './routes/$id'
-import { Route as InboxRouteImport } from './routes/inbox'
 import { Route as RuntimeRouteImport } from './routes/runtime'
+import { Route as SurfaceRouteImport } from './routes/surface'
 import { Route as ThemeRouteImport } from './routes/theme'
 
 const IndexRoute = IndexRouteImport.update({
@@ -27,14 +27,14 @@ const IdRoute = IdRouteImport.update({
   path: '/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
-const InboxRoute = InboxRouteImport.update({
-  id: '/inbox',
-  path: '/inbox',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const RuntimeRoute = RuntimeRouteImport.update({
   id: '/runtime',
   path: '/runtime',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SurfaceRoute = SurfaceRouteImport.update({
+  id: '/surface',
+  path: '/surface',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ThemeRoute = ThemeRouteImport.update({
@@ -46,38 +46,38 @@ const ThemeRoute = ThemeRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/$id': typeof IdRoute
-  '/inbox': typeof InboxRoute
   '/runtime': typeof RuntimeRoute
+  '/surface': typeof SurfaceRoute
   '/theme': typeof ThemeRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/$id': typeof IdRoute
-  '/inbox': typeof InboxRoute
   '/runtime': typeof RuntimeRoute
+  '/surface': typeof SurfaceRoute
   '/theme': typeof ThemeRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/$id': typeof IdRoute
-  '/inbox': typeof InboxRoute
   '/runtime': typeof RuntimeRoute
+  '/surface': typeof SurfaceRoute
   '/theme': typeof ThemeRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/$id' | '/inbox' | '/runtime' | '/theme'
+  fullPaths: '/' | '/$id' | '/runtime' | '/surface' | '/theme'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/$id' | '/inbox' | '/runtime' | '/theme'
-  id: '__root__' | '/' | '/$id' | '/inbox' | '/runtime' | '/theme'
+  to: '/' | '/$id' | '/runtime' | '/surface' | '/theme'
+  id: '__root__' | '/' | '/$id' | '/runtime' | '/surface' | '/theme'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   IdRoute: typeof IdRoute
-  InboxRoute: typeof InboxRoute
   RuntimeRoute: typeof RuntimeRoute
+  SurfaceRoute: typeof SurfaceRoute
   ThemeRoute: typeof ThemeRoute
 }
 
@@ -97,18 +97,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IdRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/inbox': {
-      id: '/inbox'
-      path: '/inbox'
-      fullPath: '/inbox'
-      preLoaderRoute: typeof InboxRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/runtime': {
       id: '/runtime'
       path: '/runtime'
       fullPath: '/runtime'
       preLoaderRoute: typeof RuntimeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/surface': {
+      id: '/surface'
+      path: '/surface'
+      fullPath: '/surface'
+      preLoaderRoute: typeof SurfaceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/theme': {
@@ -124,8 +124,8 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   IdRoute: IdRoute,
-  InboxRoute: InboxRoute,
   RuntimeRoute: RuntimeRoute,
+  SurfaceRoute: SurfaceRoute,
   ThemeRoute: ThemeRoute,
 }
 export const routeTree = rootRouteImport

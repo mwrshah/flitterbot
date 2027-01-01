@@ -7,6 +7,7 @@ import { WhatsAppControls } from "@/components/whatsapp-controls";
 import { useWhyDidYouRender } from "@/hooks/use-why-did-you-render";
 import { statusQueryOptions } from "@/lib/queries";
 import { formatDuration } from "@/lib/utils";
+import { DEFAULT_SWIMLANE_NAME } from "../../../src/contracts/blackboard.ts";
 
 export const Route = createFileRoute("/runtime")({
   head: () => ({
@@ -58,7 +59,7 @@ function RuntimePage() {
           <Card>
             <CardHeader>
               <div className="flex items-center justify-between">
-                <CardTitle>{primary?.name ?? "flitterbot"}</CardTitle>
+                <CardTitle>{DEFAULT_SWIMLANE_NAME}</CardTitle>
                 <Badge variant={primary?.busy ? "active" : "info"}>
                   {primary?.busy ? "active" : "idle"}
                 </Badge>

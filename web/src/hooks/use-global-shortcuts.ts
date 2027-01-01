@@ -1,4 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
+import { useContext } from "react";
 import { toast } from "sonner";
 import { resolveShortcutScrollContainer } from "@/lib/shortcut-dom";
 import { type ShortcutActionHandlers, useShortcuts } from "@/lib/shortcuts";
@@ -7,7 +8,7 @@ import {
   STREAM_SHORTCUT_SLOTS,
 } from "../../../src/shortcuts/catalog.ts";
 import { useCreateSwimlane } from "./use-create-swimlane";
-import { getLastSwimlanePath, useLastSwimlanePath } from "./use-last-swimlane-path.ts";
+import { LastSwimlanePath } from "./use-last-swimlane-path.ts";
 import { useShortcutScroller } from "./use-shortcut-scroller";
 
 type ScrollMode = "half-up" | "half-down" | "full-up" | "full-down" | "small-up" | "small-down";
@@ -28,7 +29,7 @@ function hasScrollContainer() {
 export function useGlobalShortcuts({ swimlanePaths = [] }: { swimlanePaths?: string[] } = {}) {
   const navigate = useNavigate();
   const createSwimlaneMutation = useCreateSwimlane();
-  useLastSwimlanePath();
+  const lastSwimlanePath = useContext(LastSwimlanePath);
   const scroller = useShortcutScroller();
 
   function scrollByPage(mode: ScrollMode) {
@@ -42,8 +43,8 @@ export function useGlobalShortcuts({ swimlanePaths = [] }: { swimlanePaths?: str
   }
 
   const handlers: ShortcutActionHandlers = {
-    "nav.surface": { run: () => navigate({ to: "/inbox" }) },
-    "nav.last-stream": { run: () => navigate({ to: getLastSwimlanePath() }) },
+    "nav.surface": { run: () => navigate({ to: "/surface" }) },
+    "nav.last-stream": { run: () => navigate({ to: lastSwimlanePath }) },
     "swimlane.create": {
       enabled: !createSwimlaneMutation.isPending,
       run: () => createSwimlaneMutation.mutate(),

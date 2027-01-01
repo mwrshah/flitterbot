@@ -1,5 +1,6 @@
 export const BLACKBOARD_SCHEMA_VERSION = 28;
 export const DEFAULT_USER_ID = "default_user";
+export const DEFAULT_SWIMLANE_NAME = "Flitterbot";
 
 export const V26_DOCUMENT_COLUMNS = {
   json_documents: ["id", "value_json", "revision", "value_hash"],

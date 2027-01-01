@@ -1,17 +1,29 @@
 import { useRouterState } from "@tanstack/react-router";
+import { createContext, useEffect, useState } from "react";
+import type { SwimlaneSummary } from "@/lib/types";
 
-let lastSwimlanePath = "/";
+const STORAGE_KEY = "flitterbot.lastSwimlaneId";
+export const LastSwimlanePath = createContext("/");
 
-export function useLastSwimlanePath(): string {
-  const path = useRouterState({
-    select: (state) =>
-      state.matches.some((match) => match.routeId === "/$id") ? state.location.pathname : undefined,
+export function useCurrentSwimlaneId() {
+  return useRouterState({
+    select: (state) => state.matches.find((match) => match.routeId === "/$id")?.params.id,
   });
-  if (typeof window === "undefined") return path ?? "/";
-  if (path) lastSwimlanePath = path;
-  return lastSwimlanePath;
 }
 
-export function getLastSwimlanePath(): string {
-  return lastSwimlanePath;
+export function useLastSwimlanePath(swimlanes: readonly SwimlaneSummary[] | undefined) {
+  const currentId = useCurrentSwimlaneId();
+  const [lastId, setLastId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (currentId === lastId) return;
+    if (currentId) setLastId(currentId);
+    try {
+      if (currentId) sessionStorage.setItem(STORAGE_KEY, currentId);
+      else if (!lastId) setLastId(sessionStorage.getItem(STORAGE_KEY));
+    } catch {}
+  }, [currentId, lastId]);
+
+  const id = currentId ?? lastId;
+  return id && swimlanes?.some((lane) => lane.id === id) ? `/${encodeURIComponent(id)}` : "/";
 }

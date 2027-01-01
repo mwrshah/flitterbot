@@ -3,7 +3,7 @@ import { Surface } from "@/components/surface";
 import { useWhyDidYouRender } from "@/hooks/use-why-did-you-render";
 import { surfaceTimelineInfiniteQueryOptions } from "@/lib/queries";
 
-export const Route = createFileRoute("/inbox")({
+export const Route = createFileRoute("/surface")({
   staticData: {
     wsMode: "surface",
   },

@@ -14,6 +14,7 @@ import { AppShell } from "@/components/app-shell";
 import { DefaultCatchBoundary } from "@/components/default-catch-boundary";
 import { NotFound } from "@/components/not-found";
 import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
+import { LastSwimlanePath, useLastSwimlanePath } from "@/hooks/use-last-swimlane-path";
 import { useTheme } from "@/hooks/use-theme";
 import { useWhyDidYouRender } from "@/hooks/use-why-did-you-render";
 import type { FlitterbotApiClient } from "@/lib/api";
@@ -139,6 +140,7 @@ function RootComponent() {
   const { resolvedTheme } = useTheme();
   const shortcutStatus = useShortcutStatus(apiClient);
   const swimlanePaths = useSwimlanePaths(shortcutStatus);
+  const lastSwimlanePath = useLastSwimlanePath(shortcutStatus?.swimlanes);
   const shell = useMemo(() => <AppShell />, []);
 
   useEffect(() => startRealtime(), [startRealtime]);
@@ -152,8 +154,10 @@ function RootComponent() {
   return (
     <RootDocument resolvedTheme={resolvedTheme}>
       <ShortcutsProvider overrides={shortcutStatus?.shortcuts}>
-        <RootShortcuts swimlanePaths={swimlanePaths} />
-        {shell}
+        <LastSwimlanePath.Provider value={lastSwimlanePath}>
+          <RootShortcuts swimlanePaths={swimlanePaths} />
+          {shell}
+        </LastSwimlanePath.Provider>
       </ShortcutsProvider>
     </RootDocument>
   );
